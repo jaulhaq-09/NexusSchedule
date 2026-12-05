@@ -149,10 +149,10 @@ else:
     print("[OCR] All dependencies OK")
 
 from fastapi import APIRouter, UploadFile, File, HTTPException, Query, Depends
-from app.routes.auth_routes import get_current_user
+from app.routes.auth_routes import require_editor
 from fastapi.responses import JSONResponse
 
-router = APIRouter(prefix="/ocr", tags=["OCR"], dependencies=[Depends(get_current_user)])
+router = APIRouter(prefix="/ocr", tags=["OCR"], dependencies=[Depends(require_editor)])
 
 # ══════════════════════════════════════════════════════════════════════════════
 # CONSTANTS
@@ -2030,10 +2030,17 @@ async def extract_table(
                 "headers": headers,  # Include headers for debugging
                 "raw_text": f"Extracted {len(records)} records from {len(headers)} columns",
             })
-            
+
+        except HTTPException:
+            raise
         except Exception as e:
-            import traceback
+            print(f"[OCR] Excel parse failed: {e}")
             raise HTTPException(
-                status_code=500, 
-                detail=f"Excel parse failed: {str(e)}\n{traceback.format_exc()}"
+                status_code=500,
+                detail="Excel parse failed. Verify the spreadsheet format and headers.",
             )
+
+    raise HTTPException(
+        status_code=400,
+        detail=f"Unsupported file type '{file_type}' for table extraction; upload an XLSX spreadsheet.",
+    )

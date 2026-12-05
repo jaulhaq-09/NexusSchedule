@@ -75,7 +75,7 @@ const LABELS = {
   sections: "Sections",
 };
 
-export default function QuickReset({ target, onComplete }) {
+export default function QuickReset({ target, onComplete, onClose }) {
   const [stage, setStage] = useState("confirm"); // idle | confirm | deleting | importing | done | error
   const [progress, setProgress] = useState({ deleted: 0, imported: 0, total: 0 });
   const [error, setError] = useState("");
@@ -198,7 +198,11 @@ const handleReset = async () => {
             </p>
             <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
               <button
-                onClick={() => setStage("idle")}
+                onClick={() => {
+                  if (onClose) onClose();
+                  else if (onComplete) onComplete();
+                  setStage("idle");
+                }}
                 style={{
                   padding: "10px 22px",
                   background: "rgba(255,255,255,0.06)",
@@ -313,7 +317,8 @@ const handleReset = async () => {
             </p>
             <button
               onClick={() => {
-                if (onComplete) onComplete();
+                if (onClose) onClose();
+                else if (onComplete) onComplete();
                 setStage("idle");
               }}
               style={{

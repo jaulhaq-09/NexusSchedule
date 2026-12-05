@@ -26,12 +26,15 @@ export default function Subjects() {
   const [hours, setHours] = useState("");
   const [category, setCategory] = useState("");
   const [deptId, setDeptId] = useState(String((() => { try { return JSON.parse(localStorage.getItem("user") || "{}").department_id ?? ""; } catch { return ""; } })()));
+  const [clusterId, setClusterId] = useState(String((() => { try { return JSON.parse(localStorage.getItem("user") || "{}").cluster ?? ""; } catch { return ""; } })()));
   const [departments, setDepartments] = useState([]);
 
   const CATEGORIES = ["ASC", "IPCC", "PCC", "PCCL", "HSMC", "AEC", "PW", "SL", "NCMC"];
   const [errors, setErrors] = useState({});
   const [toast, setToast] = useState(null);
   const [search, setSearch] = useState("");
+  const [filterDept, setFilterDept] = useState("");
+  const [filterCluster, setFilterCluster] = useState("");
   const [deleteModal, setDeleteModal] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [showOCR, setShowOCR] = useState(false);
@@ -43,10 +46,20 @@ export default function Subjects() {
 
   // ✅ NEW: click-any-cell inline editing, same pattern as Faculty.jsx —
   // no separate Edit button, click a cell, edit, blur/Enter saves.
-  const isAdmin = localStorage.getItem("userRole") === "coordinator"; // coordinators manage their own dept+cluster data
   const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const role = me.role || localStorage.getItem("userRole");
+  const isAdmin = role === "admin";
+  const isCoordinator = role === "coordinator";
+  const canManage = isAdmin || isCoordinator;
   const [editingCell, setEditingCellRaw] = useState(null); // { id, field }
-  const setEditingCell = (v) => { if (isAdmin) setEditingCellRaw(v); };
+  const setEditingCell = (v) => { if (canManage) setEditingCellRaw(v); };
+  const canEditSubject = subject => isAdmin || (
+    isCoordinator &&
+    subject.department_id != null &&
+    String(subject.department_id) === String(me.department_id) &&
+    subject.cluster != null &&
+    Number(subject.cluster) === Number(me.cluster)
+  );
   const [editValue, setEditValue] = useState("");
 
   const showToast = (msg, type = "success") => {
@@ -112,7 +125,10 @@ export default function Subjects() {
         subject_code: code.trim(),
         hours_per_week: Number(hours),
         course_category: category || null,
-        department_id: deptId ? Number(deptId) : null,
+        department_id: isAdmin ? (deptId ? Number(deptId) : null) : (me.department_id ?? null),
+        cluster: isAdmin
+          ? (deptId && clusterId ? Number(clusterId) : null)
+          : (me.cluster ? Number(me.cluster) : null),
       });
       const newSubject = res.data;
       setSubjects(p => [...p, newSubject]);
@@ -145,7 +161,10 @@ export default function Subjects() {
       course_category: field === "category" ? (value || null) : (item.course_category || null),
       semester: item.semester ?? null,
       subject_type: item.subject_type || "THEORY",
-      department_id: field === "department" ? Number(value || 0) : (item.department_id ?? null),
+      department_id: field === "department" ? (value ? Number(value) : null) : (item.department_id ?? null),
+      cluster: field === "cluster"
+        ? (value ? Number(value) : null)
+        : (field === "department" && !value ? null : (item.cluster ?? null)),
     };
 
     try {
@@ -161,7 +180,7 @@ export default function Subjects() {
   // ✅ NEW: Core/Elective badge now toggles instantly on click — no edit
   // mode needed, matches the "click to change" spirit of the rest of the page.
   const toggleCore = async (subject) => {
-    if (!isAdmin) return;
+    if (!canEditSubject(subject)) return;
     try {
       await toggleSubjectCore(subject.id, !subject.is_core);
       setSubjects(prev => prev.map(s => s.id === subject.id ? { ...s, is_core: !s.is_core } : s));
@@ -191,10 +210,16 @@ export default function Subjects() {
     }
   };
 
-  const filtered = subjects.filter(s =>
-    s.subject_name?.toLowerCase().includes(search.toLowerCase()) ||
-    s.subject_code?.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = subjects.filter(s => {
+    if (isAdmin && filterDept === "shared" && s.department_id != null) return false;
+    if (isAdmin && filterDept && filterDept !== "shared" && String(s.department_id ?? "") !== String(filterDept)) return false;
+    if (isAdmin && filterCluster === "shared" && s.cluster != null) return false;
+    if (isAdmin && filterCluster && filterCluster !== "shared" && String(s.cluster ?? "") !== String(filterCluster)) return false;
+    return (
+      s.subject_name?.toLowerCase().includes(search.toLowerCase()) ||
+      s.subject_code?.toLowerCase().includes(search.toLowerCase())
+    );
+  });
 
   const css = `
     *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
@@ -275,10 +300,11 @@ export default function Subjects() {
             </p>
           </div>
 
-          <div style={{ display: isAdmin ? "flex" : "none", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div style={{ display: canManage ? "flex" : "none", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <button
               onClick={() => setShowOCR(true)}
               style={{
+                display: canManage ? undefined : "none",
                 padding: "6px 12px",
                 background: "rgba(99,102,241,0.15)",
                 color: "#818CF8",
@@ -298,6 +324,7 @@ export default function Subjects() {
             <button
               onClick={() => setShowReset(true)}
               style={{
+                display: canManage ? undefined : "none",
                 padding: "6px 12px",
                 background: "rgba(239,68,68,0.15)",
                 color: "#F87171",
@@ -318,6 +345,7 @@ export default function Subjects() {
               onClick={runAiAnalysis}
               disabled={aiAnalyzing}
               style={{
+                display: isAdmin ? undefined : "none",
                 padding: "6px 12px",
                 background: "rgba(234,179,8,0.15)",
                 color: "#EAB308",
@@ -338,6 +366,7 @@ export default function Subjects() {
               onClick={runIdentifyCore}
               disabled={identifyingCore}
               style={{
+                display: isAdmin ? undefined : "none",
                 padding: "6px 12px",
                 background: "rgba(245,158,11,0.15)",
                 color: "#F59E0B",
@@ -356,7 +385,7 @@ export default function Subjects() {
           </div>
         </div>
         {/* ── Add Subject Form ── */}
-        <div className="gc" style={{ display: isAdmin ? undefined : "none" }}>
+        <div className="gc" style={{ display: canManage ? undefined : "none" }}>
           <div className="ct">Add New Subject</div>
           <div className="fg">
             <div className="fw">
@@ -379,9 +408,22 @@ export default function Subjects() {
             </div>
             <div className="fw">
               <label className="fl">Department</label>
-              <select className="fi" value={deptId} disabled onChange={e => setDeptId(e.target.value)}>
-                {departments.filter(d => String(d.id) === String(deptId)).map(d => <option key={d.id} value={d.id}>{d.code} — {d.name}</option>)}
+              <select className="fi" value={deptId} disabled={!isAdmin} onChange={e => { setDeptId(e.target.value); if (!e.target.value) setClusterId(""); }}>
+                {isAdmin && <option value="">Shared across departments</option>}
+                {(isAdmin ? departments : departments.filter(d => String(d.id) === String(deptId))).map(d => <option key={d.id} value={d.id}>{d.code} — {d.name}</option>)}
               </select>
+            </div>
+            <div className="fw">
+              <label className="fl">Cluster</label>
+              <input
+                className="fi"
+                type="number"
+                min="1"
+                disabled={!isAdmin || !deptId}
+                placeholder={!deptId ? "N/A (Shared)" : "All clusters (blank) or 1, 2..."}
+                value={deptId ? clusterId : ""}
+                onChange={e => setClusterId(e.target.value)}
+              />
             </div>
           </div>
           <button className="ba" onClick={addSubject}>Add Subject</button>
@@ -395,8 +437,26 @@ export default function Subjects() {
               <span className="cb">{filtered.length}</span>
             </div>
             {subjects.length > 0 && (
-              <input className="si" placeholder="🔍 Search..." value={search}
-                onChange={e => setSearch(e.target.value)} />
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                {isAdmin && (
+                  <>
+                    <select className="fi" style={{ width: "auto", minWidth: 145 }} value={filterDept} onChange={e => setFilterDept(e.target.value)}>
+                      <option value="">All Departments</option>
+                      <option value="shared">Common / Shared</option>
+                      {departments.map(d => <option key={d.id} value={String(d.id)}>{d.code} — {d.name}</option>)}
+                    </select>
+                    <select className="fi" style={{ width: "auto", minWidth: 120 }} value={filterCluster} onChange={e => setFilterCluster(e.target.value)}>
+                      <option value="">All Clusters</option>
+                      <option value="shared">Shared (All)</option>
+                      {[...new Set(subjects.map(s => s.cluster).filter(c => c != null))].sort((a, b) => a - b).map(c => (
+                        <option key={c} value={String(c)}>Cluster {c}</option>
+                      ))}
+                    </select>
+                  </>
+                )}
+                <input className="si" placeholder="🔍 Search..." value={search}
+                  onChange={e => setSearch(e.target.value)} />
+              </div>
             )}
           </div>
 
@@ -415,7 +475,7 @@ export default function Subjects() {
           ) : (
             <table>
               <thead>
-                <tr><th>#</th><th>Name</th><th>Code</th><th>Dept</th><th>Hrs/Wk</th><th>Units</th><th>Type</th><th>Course Coordinator</th><th>Actions</th></tr>
+                <tr><th>#</th><th>Name</th><th>Code</th><th>Dept</th><th>Cluster</th><th>Hrs/Wk</th><th>Units</th><th>Type</th><th>Course Coordinator</th><th>Actions</th></tr>
               </thead>
               <tbody>
                 {filtered.map((s, i) => (
@@ -423,7 +483,7 @@ export default function Subjects() {
                     <td className="rn">{i + 1}</td>
 
                     {/* Name — click to edit */}
-                    <td onClick={() => { setEditingCell({ id: s.id, field: "name" }); setEditValue(s.subject_name); }}>
+                    <td onClick={() => { if (canEditSubject(s)) { setEditingCell({ id: s.id, field: "name" }); setEditValue(s.subject_name); } }}>
                       {editingCell?.id === s.id && editingCell?.field === "name" ? (
                         <input
                           autoFocus
@@ -445,7 +505,7 @@ export default function Subjects() {
                     </td>
 
                     {/* Code — click to edit */}
-                    <td onClick={() => { setEditingCell({ id: s.id, field: "code" }); setEditValue(s.subject_code); }}>
+                    <td onClick={() => { if (canEditSubject(s)) { setEditingCell({ id: s.id, field: "code" }); setEditValue(s.subject_code); } }}>
                       {editingCell?.id === s.id && editingCell?.field === "code" ? (
                         <input
                           autoFocus
@@ -467,7 +527,7 @@ export default function Subjects() {
                     <td>
                       <select
                         className="edit-input"
-                        disabled
+                        disabled={!isAdmin}
                         value={s.department_id || ""}
                         onChange={e => saveInlineEdit(s.id, "department", e.target.value)}
                       >
@@ -476,8 +536,30 @@ export default function Subjects() {
                       </select>
                     </td>
 
+                    {/* Cluster */}
+                    <td>
+                      {s.department_id == null ? (
+                        <span style={{ color: "#64748B", fontSize: "11px" }}>Global</span>
+                      ) : (
+                        <input
+                          type="number"
+                          min="1"
+                          disabled={!isAdmin}
+                          placeholder="All"
+                          defaultValue={s.cluster ?? ""}
+                          key={`sub-cl-${s.id}-${s.cluster}`}
+                          onBlur={e => {
+                            const nextVal = e.target.value.trim();
+                            const curVal = s.cluster != null ? String(s.cluster) : "";
+                            if (nextVal !== curVal) saveInlineEdit(s.id, "cluster", nextVal);
+                          }}
+                          style={{ width: "62px", padding: "4px 6px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "6px", color: "#EAB308", fontSize: "12px" }}
+                        />
+                      )}
+                    </td>
+
                     {/* Hrs/Wk — click to edit */}
-                    <td onClick={() => { setEditingCell({ id: s.id, field: "hours" }); setEditValue(String(s.hours_per_week)); }}>
+                    <td onClick={() => { if (canEditSubject(s)) { setEditingCell({ id: s.id, field: "hours" }); setEditValue(String(s.hours_per_week)); } }}>
                       {editingCell?.id === s.id && editingCell?.field === "hours" ? (
                         <input
                           autoFocus
@@ -556,7 +638,7 @@ export default function Subjects() {
                     {/* Actions — Delete only, no Edit button */}
                     <td>
                       <div className="acts">
-                        <button className="bd" style={{ display: isAdmin ? undefined : "none" }} disabled={deleting}
+                        <button className="bd" style={{ display: canEditSubject(s) ? undefined : "none" }} disabled={deleting}
                           onClick={() => setDeleteModal({ subject: s })}>
                           Delete
                         </button>

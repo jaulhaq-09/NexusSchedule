@@ -8,7 +8,7 @@ services:
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-timetable_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jaul}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the deployment environment}
       POSTGRES_DB: ${POSTGRES_DB:-timetable_db}
     ports:
       - "5432:5432"
@@ -34,10 +34,10 @@ services:
       POSTGRES_HOST: db
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-timetable_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jaul}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the deployment environment}
       POSTGRES_DB: ${POSTGRES_DB:-timetable_db}
-      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-timetable_user}:${POSTGRES_PASSWORD:-jaul}@db:5432/${POSTGRES_DB:-timetable_db}
-      SECRET_KEY: ${SECRET_KEY:-09566c962d355869dddaba9211e371af014fbe9782ac63370644b428de5c9f83}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the deployment environment}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       BREVO_API_KEY: ${BREVO_API_KEY:-}
       BREVO_SENDER_EMAIL: ${BREVO_SENDER_EMAIL:-}
@@ -48,6 +48,7 @@ services:
       - "8000:8000"
     volumes:
       - ./backend/logs:/app/logs
+      - ./backend/static:/app/static
 
   # 3. React + Vite Frontend
   frontend:
@@ -59,7 +60,7 @@ services:
     depends_on:
       - backend
     environment:
-      - VITE_API_URL=http://localhost:8000
+      - VITE_API_URL=${VITE_API_URL:-http://localhost:8000}
     ports:
       - "5173:5173"
 

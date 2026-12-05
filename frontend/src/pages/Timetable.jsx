@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import API, { savedTimetablesAPI } from "../services/api";
+import API, { API_BASE_URL, savedTimetablesAPI } from "../services/api";
 import SavedTimetablesList from "../components/SavedTimetablesList";
 import TimetableConfig from "../components/TimetableConfig";
 import TimetableGrid from "../components/TimetableGrid";
@@ -51,8 +51,33 @@ const PALETTE = [
 ];
 
 const shuffle = arr => [...arr].sort(() => Math.random() - 0.5);
-const loadPage = () => { try { return JSON.parse(localStorage.getItem("tt_page") || "{}"); } catch { return {}; } };
+const loadPage = () => { try { return JSON.parse(ttStorage.getItem("tt_page") || "{}"); } catch { return {}; } };
 const myUser = () => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } };
+const ttStorageKey = key => {
+  const user = myUser();
+  return `tt:${user.workspace_id ?? "legacy"}:${user.id ?? user.email ?? "anonymous"}:${key}`;
+};
+const ttStorage = {
+  getItem: key => localStorage.getItem(ttStorageKey(key)),
+  setItem: (key, value) => localStorage.setItem(ttStorageKey(key), value),
+};
+const departmentStorageKey = (departmentId, key) => `department:${departmentId ?? "shared"}:${key}`;
+const scopeStorageKey = (departmentId, clusterVal, key) =>
+  `department:${departmentId ?? "shared"}:cluster:${clusterVal ?? 1}:${key}`;
+const sectionStorageKey = (departmentId, clusterVal, sectionId, key) =>
+  sectionId
+    ? `department:${departmentId ?? "shared"}:cluster:${clusterVal ?? 1}:section:${sectionId}:${key}`
+    : scopeStorageKey(departmentId, clusterVal, key);
+const readScopedOrSectionItem = (departmentId, clusterVal, sectionId, key, allowClusterFallback = true) => {
+  if (sectionId) {
+    const secRaw = ttStorage.getItem(sectionStorageKey(departmentId, clusterVal, sectionId, key));
+    if (secRaw !== null) return secRaw;
+    if (!allowClusterFallback) return null;
+  }
+  return ttStorage.getItem(scopeStorageKey(departmentId, clusterVal, key));
+};
+const subjectSelectionKey = subject => String(subject?.id ?? `legacy:${subject?.department_id ?? "shared"}:${subject?.code ?? subject?.subject}`);
+const labSelectionKey = lab => String(lab?.id ?? `legacy:${lab?.department_id ?? "shared"}:${lab?.name}`);
 
 // ✅ paired_lab_name is now a comma-separated list of partner names, so
 // every read site parses it instead of comparing a single string.
@@ -152,29 +177,47 @@ const coveredTimes = (periodSlots, time, span) => {
   return periodSlots.slice(i, i + (span || 1)).map(p => p.time);
 };
 
-// "day|time|faculty" -> [other sectionIds busy then]. Other sections only,
+// "day|time|faculty" (and "day|time|id:<facultyId>") -> [other sectionIds busy then]. Other sections only,
 // same odd/even term only. A section in `grids` (this session) overrides its
 // older saved copy in `busy`.
+const entryFacultyIds = (e) => {
+  const units = e.isBatchSplit ? [e.batchA || {}, e.batchB || {}] : [e];
+  return units.flatMap(u => {
+    const ids = u.faculty_ids || (u.faculty_id != null ? [u.faculty_id] : []);
+    return ids.map(v => Number(v)).filter(Number.isInteger);
+  });
+};
+
 const buildOthersMap = ({ curId, grids, busy, periodSlots, sections }) => {
   const cur = sections.find(s => String(s.id) === curId);
   const validIds = new Set(
     sections.filter(s => !cur || s.semester % 2 === cur.semester % 2).map(s => String(s.id))
   );
   const map = {};
-  const mark = (sid, day, time, span, name) =>
+  const markKey = (sid, k) => {
+    if (!map[k]) map[k] = [];
+    if (!map[k].includes(String(sid))) map[k].push(String(sid));
+  };
+  const mark = (sid, day, time, span, name, facultyIds = []) =>
     coveredTimes(periodSlots, time, span).forEach(t => {
-      const k = `${day}|${t}|${normFac(name)}`;
-      if (!map[k]) map[k] = [];
-      if (!map[k].includes(String(sid))) map[k].push(String(sid));
+      if (name) markKey(sid, `${day}|${t}|${normFac(name)}`);
+      (facultyIds || []).forEach(fid => {
+        if (fid != null && String(fid).trim() !== "") markKey(sid, `${day}|${t}|id:${fid}`);
+      });
     });
   Object.entries(grids).forEach(([sid, entries]) => {
     if (String(sid) === curId || !validIds.has(String(sid))) return;
-    entries.forEach(e => entryFaculty(e).forEach(f => mark(sid, e.day, e.time, e.span, f)));
+    entries.forEach(e => {
+      const fids = entryFacultyIds(e);
+      const names = entryFaculty(e);
+      if (names.length) names.forEach(f => mark(sid, e.day, e.time, e.span, f, fids));
+      else if (fids.length) mark(sid, e.day, e.time, e.span, "", fids);
+    });
   });
   busy.forEach(b => {
     const sid = String(b.section_id);
     if (sid === curId || sid in grids) return;
-    mark(sid, b.day, b.time, b.span, b.faculty);
+    mark(sid, b.day, b.time, b.span, b.faculty, b.faculty_ids || (b.faculty_id != null ? [b.faculty_id] : []));
   });
   return map;
 };
@@ -183,6 +226,8 @@ export default function Timetable() {
 
   useScrollToTop();  // ✅ ADD THIS LINE
   injectFonts();
+  const currentUser = myUser();
+  const isAdmin = currentUser.role === "admin";
 
   // ADD THESE (as state, inside the component, before other useState):
   const [DAYS, setDAYS] = useState(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
@@ -193,19 +238,8 @@ export default function Timetable() {
   const [institutionAddress, setInstitutionAddress] = useState('');
   const [departmentName, setDepartmentName] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
-  const [selDepartment, setSelDepartment] = useState('');
-  const [departments, setDepartments] = useState([
-    { id: '1', name: 'Computer Science and Engineering', code: 'CSE' },
-    { id: '2', name: 'Mechanical Engineering', code: 'ME' },
-    { id: '3', name: 'Civil Engineering', code: 'CIVIL' },
-    { id: '4', name: 'Electrical and Electronics Engineering', code: 'EEE' },
-    { id: '5', name: 'Electronics and Communication Engineering', code: 'ECE' },
-    { id: '6', name: 'Information Science and Engineering', code: 'ISE' },
-    { id: '7', name: 'Management Studies', code: 'MBA' },
-    { id: '8', name: 'Artificial Intelligence and Machine Learning', code: 'AIML' },
-    { id: '9', name: 'Data Science', code: 'DS' },
-    { id: '10', name: 'Biotechnology', code: 'BT' },
-  ]);
+  const [selDepartment, setSelDepartment] = useState(() => loadPage().selDepartment ?? (myUser().department_id ? String(myUser().department_id) : ''));
+  const [departments, setDepartments] = useState([]);
   const [toast, setToast] = useState(null);
   const [grid, setGrid] = useState({});
   const [data, setData] = useState([]);
@@ -252,6 +286,7 @@ export default function Timetable() {
   // 🔥 UPGRADE #4: Filter states                                            
   const [filterAcademicYear, setFilterAcademicYear] = useState("");
   const [filterDepartment, setFilterDepartment] = useState("");
+  const [filterCluster, setFilterCluster] = useState("");
   const [filterSemester, setFilterSemester] = useState("");
   const [filteredSavedList, setFilteredSavedList] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
@@ -270,14 +305,23 @@ export default function Timetable() {
   const [savedList, setSavedList] = useState([]);
   const [selRoomId, setSelRoomId] = useState(() => loadPage().selRoomId ?? "");
   const [selSectionId, setSelSectionId] = useState(() => loadPage().selSectionId ?? "");
-  const [selCluster, setSelCluster] = useState(() => loadPage().selCluster ?? myUser().cluster ?? 1);
+  const [selCluster, setSelCluster] = useState(() => {
+    const u = myUser();
+    if (u.role && u.role !== "admin" && u.cluster) return Number(u.cluster);
+    return loadPage().selCluster ?? u.cluster ?? 1;
+  });
   const [selSemester, setSelSemester] = useState(() => loadPage().selSemester ?? 1);
   const [showArchived, setShowArchived] = useState(false);
+  const initDept = loadPage().selDepartment ?? myUser().department_id;
+  const initCluster = (myUser().role && myUser().role !== "admin" && myUser().cluster)
+    ? Number(myUser().cluster)
+    : (loadPage().selCluster ?? myUser().cluster ?? 1);
+  const initSectionId = loadPage().selSectionId ?? "";
   const [selectedSubjects, setSelectedSubjects] = useState(() => {
-    try { const s = localStorage.getItem("tt_selectedSubjects"); return s ? new Set(JSON.parse(s)) : new Set(); } catch { return new Set(); }
+    try { const s = readScopedOrSectionItem(initDept, initCluster, initSectionId, "tt_selectedSubjects"); return s ? new Set(JSON.parse(s)) : new Set(); } catch { return new Set(); }
   });
   const [selectedLabs, setSelectedLabs] = useState(() => {
-    try { const s = localStorage.getItem("tt_selectedLabs"); return s ? new Set(JSON.parse(s)) : new Set(); } catch { return new Set(); }
+    try { const s = readScopedOrSectionItem(initDept, initCluster, initSectionId, "tt_selectedLabs"); return s ? new Set(JSON.parse(s)) : new Set(); } catch { return new Set(); }
   });
   // ✅ Tracks every subject/lab name ever seen, persisted, so a page
   // refresh doesn't re-trigger the "select all by default" logic on
@@ -287,17 +331,30 @@ export default function Timetable() {
   const knownLabNamesRef = useRef(new Set());
   useEffect(() => {
     try {
-      const s = localStorage.getItem("tt_knownSubjectNames");
+      const dept = selDepartment || currentUser.department_id;
+      const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+      const s = readScopedOrSectionItem(dept, clust, selSectionId, "tt_knownSubjectNames");
       knownSubjectNamesRef.current = s ? new Set(JSON.parse(s)) : new Set();
-      const l = localStorage.getItem("tt_knownLabNames");
+      const l = readScopedOrSectionItem(dept, clust, selSectionId, "tt_knownLabNames");
       knownLabNamesRef.current = l ? new Set(JSON.parse(l)) : new Set();
     } catch { }
-  }, []);
+  }, [selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
   // ✅ "All Semesters" removed — Odd/Even is now mandatory, defaults to
   // "odd" so the app always has a definite parity selected.
   const [semesterType, setSemesterType] = useState(() => loadPage().semesterType ?? "odd"); // "odd" | "even"
 
-  const [hdr, setHdr] = useState(() => loadPage().hdr ?? { totalStudents: "60", wef: "16-02-2026", classTeacher: "", academicYear: "2025-26" });
+  const [hdr, setHdr] = useState(() => {
+    try {
+      const secRaw = initSectionId ? ttStorage.getItem(sectionStorageKey(initDept, initCluster, initSectionId, "tt_hdr")) : null;
+      if (secRaw) return JSON.parse(secRaw);
+      const s = ttStorage.getItem(scopeStorageKey(initDept, initCluster, "tt_hdr"));
+      if (s) {
+        const parsed = JSON.parse(s);
+        return initSectionId ? { ...parsed, classTeacher: "" } : parsed;
+      }
+    } catch { }
+    return loadPage().hdr ?? { totalStudents: "60", wef: "16-02-2026", classTeacher: "", academicYear: "2025-26" };
+  });
   const [exportModal, setExportModal] = useState(false);
   const [saveModal, setSaveModal] = useState(false);  // 🔥 ADD HERE
   const [exporting, setExporting] = useState(false);
@@ -305,33 +362,214 @@ export default function Timetable() {
   const [dbBusy, setDbBusy] = useState([]);
 
   const [subjectConfig, setSubjectConfig] = useState(() => {
-    try { const s = localStorage.getItem("tt_subjectConfig"); return s ? JSON.parse(s) : []; } catch { return []; }
+    try { const s = readScopedOrSectionItem(initDept, initCluster, initSectionId, "tt_subjectConfig"); return s ? JSON.parse(s) : []; } catch { return []; }
   });
 
   const [labConfig, setLabConfig] = useState([]);
+  const currentDepartmentId = isAdmin ? selDepartment : currentUser.department_id;
+  const activeClusterVal = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+  const activeLabConfig = useMemo(() => {
+    const rank = l => (
+      l.department_id != null && String(l.department_id) === String(currentDepartmentId)
+        ? (l.cluster != null && Number(l.cluster) === Number(activeClusterVal) ? 2 : 1)
+        : 0
+    );
+    const visible = labConfig.filter(l =>
+      (l.department_id == null || String(l.department_id) === String(currentDepartmentId)) &&
+      (l.cluster == null || Number(l.cluster) === Number(activeClusterVal))
+    );
+    const chosen = new Map();
+    visible.forEach(l => {
+      const key = (l.name || "").trim().toLowerCase();
+      if (!key) return;
+      if (!chosen.has(key) || rank(l) > rank(chosen.get(key))) chosen.set(key, l);
+    });
+    return [...chosen.values()];
+  }, [labConfig, currentDepartmentId, activeClusterVal]);
   const [pinnedSlots, setPinnedSlots] = useState(() => {
-    try { const s = localStorage.getItem("tt_pinnedSlots"); return s ? JSON.parse(s) : {}; } catch { return {}; }
+    try { const s = readScopedOrSectionItem(initDept, initCluster, initSectionId, "tt_pinnedSlots", false); return s ? JSON.parse(s) : {}; } catch { return {}; }
   });
   // ✅ SIMPLIFIED — no more reversed-order (A/B vs B/A) or per-day flip.
   // Each cross-pairing is stored under ONE sorted key, e.g. "ADA|DBMS".
   // Order shown/placed is always fixed: whichever lab is batch "A" comes
   // first. Self-pairs (same lab both sides) keep their own "X/X" keys.
   const [selectedPairs, setSelectedPairs] = useState(() => {
-    try { const s = localStorage.getItem("tt_selectedPairs"); return s ? new Set(JSON.parse(s)) : new Set(); } catch { return new Set(); }
+    try { const s = readScopedOrSectionItem(initDept, initCluster, initSectionId, "tt_selectedPairs"); return s ? new Set(JSON.parse(s)) : new Set(); } catch { return new Set(); }
   });
   // ✅ Initialized from storage (not empty) so a refresh doesn't treat
   // every existing pairing as "newly seen" and force it back to checked
   // — that was silently overriding whatever the admin had unchecked.
   const knownPairKeysRef = useRef(new Set());
+  const skipNextDeptReadRef = useRef(false);
+  const skipNextSectionClearRef = useRef(false);
+  const prevSelectionRef = useRef(null);
+  const hydratedScopeRef = useRef(`${initDept ?? "shared"}|${initCluster ?? 1}|${initSectionId ?? ""}`);
   useEffect(() => {
     try {
-      const s = localStorage.getItem("tt_knownPairKeys");
+      const dept = selDepartment || currentUser.department_id;
+      const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+      const s = readScopedOrSectionItem(dept, clust, selSectionId, "tt_knownPairKeys");
       knownPairKeysRef.current = s ? new Set(JSON.parse(s)) : new Set();
     } catch { }
-  }, []);
+  }, [selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  const [pairCopies, setPairCopies] = useState(() => {
+    try { const s = readScopedOrSectionItem(initDept, initCluster, initSectionId, "tt_pairCopies"); return s ? JSON.parse(s) : {}; } catch { return {}; }
+  });
+  const buildDefaultSubjectConfig = useCallback((deptId, clustVal) => (
+    apiSubjects.map(sub => {
+      const subjectDepartmentId = sub.department_id ?? null;
+      const candidates = facultyList.filter(f =>
+        f.subjects?.toLowerCase().split(",").map(x => x.trim()).includes(sub.subject_name.toLowerCase()) &&
+        (f.department_id == null || String(f.department_id) === String(subjectDepartmentId ?? deptId)) &&
+        (f.cluster == null || Number(f.cluster) === Number(clustVal))
+      );
+      const matched = candidates.find(f => String(f.department_id ?? "") === String(subjectDepartmentId ?? deptId)) || candidates[0];
+      return {
+        id: sub.id,
+        subject: sub.subject_name,
+        code: sub.subject_code,
+        semester: sub.semester ?? null,
+        department_id: sub.department_id ?? null,
+        cluster: sub.cluster ?? null,
+        hoursPerWeek: sub.hours_per_week ?? 4,
+        isFixed: false,
+        isCore: sub.is_core ?? false,
+        theoryFacultyId: matched ? String(matched.id || matched._id) : "",
+        labFacultyId: "",
+      };
+    })
+  ), [apiSubjects, facultyList]);
+  const switchDepartment = useCallback((departmentId, options = {}) => {
+    const activeClust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    const read = (key, fallback) => {
+      try {
+        const raw = ttStorage.getItem(scopeStorageKey(departmentId, activeClust, key));
+        return raw ? JSON.parse(raw) : fallback;
+      } catch { return fallback; }
+    };
+    if (options.preserveState) {
+      skipNextDeptReadRef.current = true;
+      skipNextSectionClearRef.current = true;
+    } else {
+      const storedSubConfig = read("tt_subjectConfig", null);
+      setSubjectConfig(Array.isArray(storedSubConfig) ? storedSubConfig : buildDefaultSubjectConfig(departmentId, activeClust));
+      const storedHdr = read("tt_hdr", null);
+      if (storedHdr) setHdr(storedHdr);
+      setPinnedSlots(read("tt_pinnedSlots", {}));
+      setSelectedPairs(new Set(read("tt_selectedPairs", [])));
+      setSelfPairs(new Set(read("tt_selfPairs", [])));
+      setPairCopies(read("tt_pairCopies", {}));
+      const storedSub = read("tt_selectedSubjects", null);
+      setSelectedSubjects(new Set(storedSub !== null ? storedSub : apiSubjects
+        .filter(sc =>
+          (sc.department_id == null || String(sc.department_id) === String(departmentId)) &&
+          (sc.cluster == null || Number(sc.cluster) === Number(activeClust))
+        )
+        .map(s => String(s.id))));
+      const storedLabs = read("tt_selectedLabs", null);
+      setSelectedLabs(new Set(storedLabs !== null ? storedLabs : labConfig
+        .filter(l =>
+          (l.department_id == null || String(l.department_id) === String(departmentId)) &&
+          (l.cluster == null || Number(l.cluster) === Number(activeClust))
+        )
+        .map(labSelectionKey)));
+      setData([]);
+      setAllSectionGrids({});
+      setDbBusy([]);
+      setConflicts([]);
+      setConflictDetails([]);
+      setGenSummary(null);
+      setUnplacedItems([]);
+    }
+    knownPairKeysRef.current = new Set(read("tt_knownPairKeys", []));
+    knownSubjectNamesRef.current = new Set(read("tt_knownSubjectNames", []));
+    knownLabNamesRef.current = new Set(read("tt_knownLabNames", []));
+    setSelDepartment(String(departmentId));
+    setSelSectionId("");
+  }, [apiSubjects, labConfig, selCluster, isAdmin, currentUser.cluster, buildDefaultSubjectConfig]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (!dept) return;
+    const scopeKey = `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`;
+    if (skipNextDeptReadRef.current) {
+      skipNextDeptReadRef.current = false;
+      hydratedScopeRef.current = scopeKey;
+      return;
+    }
+    const read = (key, fallback, allowClusterFallback = true) => {
+      try {
+        const raw = readScopedOrSectionItem(dept, clust, selSectionId, key, allowClusterFallback);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch { return fallback; }
+    };
+    const storedSubConfig = read("tt_subjectConfig", null);
+    if (Array.isArray(storedSubConfig)) setSubjectConfig(storedSubConfig);
+    else if (apiSubjects.length > 0) setSubjectConfig(buildDefaultSubjectConfig(dept, clust));
+    const secHdrRaw = selSectionId ? ttStorage.getItem(sectionStorageKey(dept, clust, selSectionId, "tt_hdr")) : null;
+    if (secHdrRaw) {
+      try { setHdr(JSON.parse(secHdrRaw)); } catch { }
+    } else {
+      const storedHdr = read("tt_hdr", null);
+      if (storedHdr) setHdr(selSectionId ? { ...storedHdr, classTeacher: "" } : storedHdr);
+    }
+    setPinnedSlots(read("tt_pinnedSlots", {}, false));
+    setSelectedPairs(new Set(read("tt_selectedPairs", [])));
+    setSelfPairs(new Set(read("tt_selfPairs", [])));
+    setPairCopies(read("tt_pairCopies", {}));
+    const storedSub = read("tt_selectedSubjects", null);
+    if (storedSub !== null) setSelectedSubjects(new Set(storedSub));
+    else if (apiSubjects.length > 0) {
+      setSelectedSubjects(new Set(apiSubjects
+        .filter(sc =>
+          (sc.department_id == null || String(sc.department_id) === String(dept)) &&
+          (sc.cluster == null || Number(sc.cluster) === Number(clust))
+        )
+        .map(s => String(s.id))));
+    }
+    const storedLabs = read("tt_selectedLabs", null);
+    if (storedLabs !== null) setSelectedLabs(new Set(storedLabs));
+    else if (labConfig.length > 0) {
+      setSelectedLabs(new Set(labConfig
+        .filter(l =>
+          (l.department_id == null || String(l.department_id) === String(dept)) &&
+          (l.cluster == null || Number(l.cluster) === Number(clust))
+        )
+        .map(labSelectionKey)));
+    }
+    const storedRoomId = selSectionId ? ttStorage.getItem(sectionStorageKey(dept, clust, selSectionId, "tt_roomId")) : null;
+    if (storedRoomId && activeRooms.some(r => String(r.id) === String(storedRoomId) && (r.room_type || "").toUpperCase() !== "LAB")) {
+      setSelRoomId(String(storedRoomId));
+    }
+    knownPairKeysRef.current = new Set(read("tt_knownPairKeys", []));
+    knownSubjectNamesRef.current = new Set(read("tt_knownSubjectNames", []));
+    knownLabNamesRef.current = new Set(read("tt_knownLabNames", []));
+    hydratedScopeRef.current = scopeKey;
+  }, [selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const key = `${selDepartment}|${selCluster}|${selSectionId}`;
+    if (prevSelectionRef.current === null) {
+      prevSelectionRef.current = key;
+      return;
+    }
+    if (prevSelectionRef.current === key) return;
+    const prevParts = String(prevSelectionRef.current).split("|");
+    const scopeChanged = prevParts[0] !== String(selDepartment) || prevParts[1] !== String(selCluster);
+    prevSelectionRef.current = key;
+    if (skipNextSectionClearRef.current) {
+      skipNextSectionClearRef.current = false;
+      return;
+    }
+    if (scopeChanged) setAllSectionGrids({});
+    setData([]);
+    setConflicts([]);
+    setConflictDetails([]);
+    setGenSummary(null);
+    setUnplacedItems([]);
+  }, [selDepartment, selCluster, selSectionId]);
   useEffect(() => {
     const currentKeys = new Set();
-    labConfig.forEach(lab => {
+    activeLabConfig.forEach(lab => {
       parsePairedNames(lab.pairedLabName).forEach(partnerName => {
         if (partnerName === lab.name) return;
         currentKeys.add([lab.name, partnerName].sort().join("|"));
@@ -339,21 +577,20 @@ export default function Timetable() {
     });
     const newlySeen = [...currentKeys].filter(k => !knownPairKeysRef.current.has(k));
     if (newlySeen.length > 0) {
+      const dept = selDepartment || currentUser.department_id;
+      const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
       knownPairKeysRef.current = new Set([...knownPairKeysRef.current, ...newlySeen]);
-      try { localStorage.setItem("tt_knownPairKeys", JSON.stringify([...knownPairKeysRef.current])); } catch { }
+      try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_knownPairKeys"), JSON.stringify([...knownPairKeysRef.current])); } catch { }
       setSelectedPairs(prev => new Set([...prev, ...newlySeen]));
     }
-  }, [labConfig]);
+  }, [activeLabConfig, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
   const [selfPairs, setSelfPairs] = useState(() => {
-    try { const s = localStorage.getItem("tt_selfPairs"); return s ? new Set(JSON.parse(s)) : new Set(); } catch { return new Set(); }
+    try { const s = readScopedOrSectionItem(initDept, initCluster, initSectionId, "tt_selfPairs"); return s ? new Set(JSON.parse(s)) : new Set(); } catch { return new Set(); }
   });
   // ✅ How many separate occurrences of a pairing (cross-pair or
   // self-pair) should exist — e.g. { "ADA|DBMS": 2 } means two
   // independent draggable copies, each placed on a different day
   // during generation. Keyed by the same pairKey format as above.
-  const [pairCopies, setPairCopies] = useState(() => {
-    try { const s = localStorage.getItem("tt_pairCopies"); return s ? JSON.parse(s) : {}; } catch { return {}; }
-  });
   const [pinModal, setPinModal] = useState(null);
   const [pinSubjectSel, setPinSubjectSel] = useState("");
   const [dragItem, setDragItem] = useState(null);
@@ -361,27 +598,83 @@ export default function Timetable() {
 
   const tableRef = useRef();
 
-  const selRoom = rooms.find(r => String(r.id) === String(selRoomId)) || null;
+  const selRoom = rooms.find(r =>
+    String(r.id) === String(selRoomId) &&
+    (r.department_id == null || String(r.department_id) === String(currentDepartmentId))
+  ) || null;
   const selSection = sections.find(s => String(s.id) === String(selSectionId)) || null;
+  const activeRooms = useMemo(() => rooms.filter(r =>
+    (r.department_id == null || String(r.department_id) === String(currentDepartmentId)) &&
+    (r.cluster == null || Number(r.cluster) === Number(selSection?.cluster ?? activeClusterVal))
+  ), [rooms, currentDepartmentId, selSection?.cluster, activeClusterVal]);
+  const activeFacultyList = useMemo(() => facultyList.filter(f =>
+    (f.department_id == null || String(f.department_id) === String(currentDepartmentId)) &&
+    (f.cluster == null || Number(f.cluster) === Number(selSection?.cluster ?? selCluster))
+  ), [facultyList, currentDepartmentId, selSection?.cluster, selCluster]);
+  const activeSubjectConfig = useMemo(() => {
+    const effClust = selSection?.cluster ?? activeClusterVal;
+    const rank = sc => (
+      sc.department_id != null && String(sc.department_id) === String(currentDepartmentId)
+        ? (sc.cluster != null && Number(sc.cluster) === Number(effClust) ? 2 : 1)
+        : 0
+    );
+    const visible = subjectConfig.filter(sc =>
+      (sc.department_id == null || String(sc.department_id) === String(currentDepartmentId)) &&
+      (sc.cluster == null || Number(sc.cluster) === Number(effClust))
+    );
+    const chosen = new Map();
+    visible.forEach(sc => {
+      const key = (sc.subject || "").trim().toLowerCase();
+      if (!key) return;
+      if (!chosen.has(key) || rank(sc) > rank(chosen.get(key))) chosen.set(key, sc);
+    });
+    return [...chosen.values()];
+  }, [subjectConfig, currentDepartmentId, selSection?.cluster, activeClusterVal]);
 
   const facultyOptions = useMemo(() =>
-    facultyList.map(f => ({ value: String(f.id || f._id), label: f.name })),
-    [facultyList]);
+    activeFacultyList.map(f => ({ value: String(f.id || f._id), label: f.name })),
+    [activeFacultyList]);
 
-  const filteredSections = useMemo(() =>
-    sections.filter(s => (s.cluster ?? 1) === selCluster && s.semester === selSemester),
-    [sections, selCluster, selSemester]);
+  const filteredSections = useMemo(() => sections
+    .filter(s => (s.cluster ?? 1) === selCluster && s.semester === selSemester)
+    .filter(s => !currentDepartmentId || String(s.department_id) === String(currentDepartmentId))
+    .map(s => ({
+      ...s,
+      department_name: departments.find(d => String(d.id) === String(s.department_id))?.name || "",
+      department_code: departments.find(d => String(d.id) === String(s.department_id))?.code || "",
+    })),
+    [sections, selCluster, selSemester, currentDepartmentId, departments]);
 
   const visibleSubjectConfig = useMemo(() => {
-    const deptOk = (sc) => !selSection?.department_id || !sc.department_id || sc.department_id === selSection.department_id;
-    if (semesterType === "all") return subjectConfig.filter(deptOk);
-    return subjectConfig.filter(sc => {
+    const deptOk = (sc) => !selSection?.department_id || !sc.department_id || String(sc.department_id) === String(selSection.department_id);
+    if (semesterType === "all") return activeSubjectConfig.filter(deptOk);
+    return activeSubjectConfig.filter(sc => {
       if (!deptOk(sc)) return false;
       if (!sc.semester) return true;
       const isOdd = sc.semester % 2 === 1;
       return semesterType === "odd" ? isOdd : !isOdd;
     });
-  }, [subjectConfig, semesterType, selSection]);
+  }, [activeSubjectConfig, semesterType, selSection]);
+
+  useEffect(() => {
+    if (!selSection) return;
+    const eligibleIds = new Set(activeFacultyList.map(f => String(f.id || f._id)));
+    setSubjectConfig(prev => prev.map(sc => {
+      const inDepartment = sc.department_id == null || String(sc.department_id) === String(selSection.department_id);
+      if (!inDepartment || eligibleIds.has(String(sc.theoryFacultyId || ""))) return sc;
+      const match = activeFacultyList.find(f =>
+        (f.subjects || "").toLowerCase().split(",").map(value => value.trim()).includes(sc.subject.toLowerCase())
+      );
+      return { ...sc, theoryFacultyId: match ? String(match.id || match._id) : "" };
+    }));
+  }, [selSection?.department_id, selSection?.cluster, activeFacultyList]);
+
+  useEffect(() => {
+    if (!selDepartment) return;
+    if (activeRooms.some(r => String(r.id) === String(selRoomId) && (r.room_type || "").toUpperCase() !== "LAB")) return;
+    const firstRoom = activeRooms.find(r => (r.room_type || "").toUpperCase() !== "LAB");
+    setSelRoomId(firstRoom ? String(firstRoom.id) : "");
+  }, [activeRooms, selDepartment, selRoomId]);
 
   // Per-term teaching assignments: when a section / academic year is chosen,
   // apply the saved faculty for that section; otherwise fall back to
@@ -400,20 +693,20 @@ export default function Timetable() {
           if (a.kind === "theory") saved[a.subject_name.toLowerCase()] = String(a.faculty_id);
         });
         const autoPick = (name) => {
-          const m = facultyList.filter(f =>
-            (f.subjects || "").toLowerCase().split(",").map(x => x.trim()).includes(name.toLowerCase()) &&
-            (!selSection.department_id || !f.department_id || f.department_id === selSection.department_id)
+          const m = activeFacultyList.filter(f =>
+            (f.subjects || "").toLowerCase().split(",").map(x => x.trim()).includes(name.toLowerCase())
           );
           return m[0] ? String(m[0].id || m[0]._id) : "";
         };
-        setSubjectConfig(prev => prev.map(sc => ({
-          ...sc,
-          theoryFacultyId: saved[sc.subject.toLowerCase()] || autoPick(sc.subject),
-        })));
+        setSubjectConfig(prev => prev.map(sc => {
+          const belongsToSection = sc.department_id == null || String(sc.department_id) === String(selSection.department_id);
+          if (!belongsToSection) return sc;
+          return { ...sc, theoryFacultyId: saved[sc.subject.toLowerCase()] || autoPick(sc.subject) };
+        }));
       }).catch(() => {});
     }, 400);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [initialLoadDone, selSectionId, hdr.academicYear, selSection?.semester, facultyList]);
+  }, [initialLoadDone, selSectionId, hdr.academicYear, selSection?.semester, selSection?.department_id, selSection?.cluster, activeFacultyList]);
 
   // ✅ Pulled out of the effect so TimetableConfig can trigger a reload
   // itself (e.g. right after editing a faculty member's "Labs" field,
@@ -422,18 +715,26 @@ export default function Timetable() {
     try {
       const res = await API.get("/labs/");
       const labs = res.data || [];
-      setLabConfig(labs.map(lab => ({
-        id: lab.id,
-        name: lab.lab_name,
-        code: lab.lab_code,
-        batch: lab.batch,
-        hoursPerWeek: lab.hours_per_week,
-        facultyIds: Array.isArray(lab.faculty_ids) ? lab.faculty_ids.map(String) : [],
-        pairedLabName: lab.paired_lab_name || null,
-        roomId: lab.room_id || null,
-        roomName: lab.room_name || null,
-        isFixed: false
-      })));
+      setLabConfig(prev => [
+        ...labs.map(lab => {
+          const existing = prev.find(item => String(item.id) === String(lab.id));
+          return {
+            id: lab.id,
+            name: lab.lab_name,
+            code: lab.lab_code,
+            batch: lab.batch,
+            hoursPerWeek: existing?.hoursPerWeek ?? lab.hours_per_week,
+            facultyIds: Array.isArray(lab.faculty_ids) ? lab.faculty_ids.map(String) : [],
+            pairedLabName: existing?.pairedLabName ?? lab.paired_lab_name ?? null,
+            roomId: lab.room_id || null,
+            roomName: lab.room_name || null,
+            department_id: lab.department_id ?? null,
+            cluster: lab.cluster ?? null,
+            isFixed: false,
+          };
+        }),
+        ...prev.filter(item => String(item.id).startsWith("fac_lab_")),
+      ]);
     } catch (err) {
       console.error("Failed to reload labs:", err);
     }
@@ -457,13 +758,24 @@ export default function Timetable() {
   }, []);
 
   useEffect(() => {
+    if (!isAdmin || !selDepartment) return;
+    const departmentSections = sections.filter(s => String(s.department_id) === String(selDepartment));
+    if (departmentSections.length && !departmentSections.some(s =>
+      (s.cluster ?? 1) === selCluster && s.semester === selSemester
+    )) {
+      setSelCluster(departmentSections[0].cluster ?? 1);
+      setSelSemester(departmentSections[0].semester);
+    }
+  }, [isAdmin, selDepartment, sections, selCluster, selSemester]);
+
+  useEffect(() => {
     if (filteredSections.length > 0) {
       const cur = filteredSections.find(s => String(s.id) === String(selSectionId));
       if (!cur) setSelSectionId(String(filteredSections[0].id));
     } else if (sections.length > 0) {
       setSelSectionId("");
     }
-  }, [filteredSections]);
+  }, [filteredSections, sections, selSectionId]);
 
   useEffect(() => {
     if (!selRoomId) return;
@@ -492,29 +804,43 @@ export default function Timetable() {
         setPERIOD_SLOTS(slots.filter(s => s.type === 'period'));
       }
       // 🔥 END OF ADDED BLOCK
-      const [fR, sR, rR, secR, labR] = await Promise.all([
+      const [fR, sR, rR, secR, labR, deptR] = await Promise.all([
         API.get("/faculty").catch(() => ({ data: [] })),
         API.get("/subjects").catch(() => ({ data: [] })),
         API.get("/rooms").catch(() => ({ data: [] })),
         API.get("/sections").catch(() => ({ data: [] })),
         API.get("/labs/").catch(() => ({ data: [] })),
+        API.get("/departments").catch(() => ({ data: [] })),
       ]);
       const fac = fR.data || [];
       const subs = sR.data || [];
       const rms = rR.data || [];
       const secs = secR.data || [];
+      const depts = deptR.data || [];
 
       setFacultyList(fac);
       setApiSubjects(subs);
       setRooms(rms);
       setSections(secs);
+      setDepartments(depts);
+      setSelDepartment(prev => {
+        if (currentUser.role !== "admin" && currentUser.department_id) return String(currentUser.department_id);
+        if (prev && depts.some(d => String(d.id) === String(prev))) return String(prev);
+        return depts[0] ? String(depts[0].id) : "";
+      });
 
       // 🔥 CHANGE #1: Make async with await
       const saved = await savedTimetablesAPI.getAll();
       setSavedList(saved);
 
+      const effectiveDepartmentId = currentUser.role === "admin"
+        ? (depts.some(d => String(d.id) === String(selDepartment)) ? selDepartment : depts[0]?.id)
+        : currentUser.department_id;
+      const activeRoomRows = rms.filter(r =>
+        r.department_id == null || String(r.department_id) === String(effectiveDepartmentId)
+      );
       setSelRoomId(prev => {
-        const classRooms = rms.filter(r => (r.room_type || "").toUpperCase() !== "LAB");
+        const classRooms = activeRoomRows.filter(r => (r.room_type || "").toUpperCase() !== "LAB");
         const existing = prev && classRooms.find(r => String(r.id) === String(prev));
         const chosenRoom = existing ? classRooms.find(r => String(r.id) === String(prev)) : classRooms[0] || null;
         if (chosenRoom?.capacity) setHdr(h => ({ ...h, totalStudents: String(chosenRoom.capacity) }));
@@ -527,16 +853,24 @@ export default function Timetable() {
 
       setSubjectConfig(prev =>
         subs.map(sub => {
-          const ex = prev.find(p => p.subject === sub.subject_name);
-          const matched = fac.filter(f =>
-            f.subjects?.toLowerCase().split(",").map(x => x.trim()).includes(sub.subject_name.toLowerCase())
+          const ex = prev.find(p => String(p.id) === String(sub.id)) ||
+            prev.find(p => !p.id && p.subject === sub.subject_name &&
+              String(p.department_id ?? "") === String(sub.department_id ?? ""));
+          const subjectDepartmentId = sub.department_id ?? null;
+          const candidates = fac.filter(f =>
+            f.subjects?.toLowerCase().split(",").map(x => x.trim()).includes(sub.subject_name.toLowerCase()) &&
+            (f.department_id == null || String(f.department_id) === String(subjectDepartmentId ?? effectiveDepartmentId)) &&
+            (f.cluster == null || Number(f.cluster) === Number(selCluster))
           );
+          const matched = candidates.find(f => String(f.department_id ?? "") === String(subjectDepartmentId ?? effectiveDepartmentId)) || candidates[0];
           return {
             ...(ex || {}),   // keep everything already configured (e.g. two-slot doublePerWeek)
+            id: sub.id,
             subject: sub.subject_name,
             code: sub.subject_code,
             semester: sub.semester ?? null,
             department_id: sub.department_id ?? null,
+            cluster: sub.cluster ?? null,
             hoursPerWeek: ex?.hoursPerWeek ?? sub.hours_per_week ?? 4,
             isFixed: ex?.isFixed ?? false,
             isCore: sub.is_core ?? false,
@@ -550,7 +884,7 @@ export default function Timetable() {
             // Now: if a match exists, it always wins. If no match exists,
             // fall back to whatever was already there so we don't wipe out
             // a manual pick when there's genuinely nothing to auto-suggest.
-            theoryFacultyId: matched[0] ? String(matched[0].id || matched[0]._id) : (ex?.theoryFacultyId ?? ""),
+            theoryFacultyId: matched ? String(matched.id || matched._id) : (ex?.theoryFacultyId ?? ""),
             labFacultyId: ex?.labFacultyId ?? "",
           };
         })
@@ -559,18 +893,25 @@ export default function Timetable() {
       // seen before) get auto-checked. Subjects the admin already
       // unchecked stay unchecked across refresh/reload.
       {
-        const currentSubjectNames = subs.map(s => s.subject_name);
-        const newlySeenSubjects = currentSubjectNames.filter(n => !knownSubjectNamesRef.current.has(n));
-        if (newlySeenSubjects.length > 0) {
-          knownSubjectNamesRef.current = new Set([...knownSubjectNamesRef.current, ...newlySeenSubjects]);
-          try { localStorage.setItem("tt_knownSubjectNames", JSON.stringify([...knownSubjectNamesRef.current])); } catch { }
-          setSelectedSubjects(prev => new Set([...prev, ...newlySeenSubjects]));
-        } else if (knownSubjectNamesRef.current.size === 0) {
-          // First-ever load with nothing stored yet — select all, as before.
-          knownSubjectNamesRef.current = new Set(currentSubjectNames);
-          try { localStorage.setItem("tt_knownSubjectNames", JSON.stringify(currentSubjectNames)); } catch { }
-          setSelectedSubjects(new Set(currentSubjectNames));
-        }
+        const subjectItems = subs.map(s => ({ ...s, subject: s.subject_name, code: s.subject_code }));
+        const currentSubjectKeys = subjectItems.map(subjectSelectionKey);
+        const previouslyKnown = knownSubjectNamesRef.current;
+        const persistedSubjectKeys = [...previouslyKnown].filter(key => /^\d+$/.test(String(key)) || String(key).startsWith("legacy:"));
+        setSelectedSubjects(prev => {
+          const next = new Set(prev);
+          subjectItems.forEach(item => {
+            const key = subjectSelectionKey(item);
+            const legacyKey = item.subject_name;
+            if (prev.has(key) || prev.has(legacyKey) || !previouslyKnown.has(key) && !previouslyKnown.has(legacyKey)) next.add(key);
+            next.delete(legacyKey);
+          });
+          return next;
+        });
+        knownSubjectNamesRef.current = new Set([...persistedSubjectKeys, ...currentSubjectKeys]);
+        try {
+          const activeClust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+          ttStorage.setItem(scopeStorageKey(effectiveDepartmentId, activeClust, "tt_knownSubjectNames"), JSON.stringify([...knownSubjectNamesRef.current]));
+        } catch { }
       }
 
       const labsFromFaculty = [];
@@ -580,13 +921,15 @@ export default function Timetable() {
         const subjects = (f.subjects || "").split(",").map(s => s.trim()).filter(Boolean);
         subjects.forEach(subj => {
           if (subj.toLowerCase().includes("lab")) {
-            const labKey = subj.toLowerCase();
+            const labKey = `${f.department_id ?? "shared"}:${f.cluster ?? "shared"}:${subj.toLowerCase()}`;
             if (!seenLabNames.has(labKey)) {
               seenLabNames.add(labKey);
               const parentSubject = subj.replace(/\s*lab\s*/i, "").trim();
               labsFromFaculty.push({
-                id: `fac_lab_${labKey.replace(/\s+/g, "_")}`,
+                id: `fac_lab_${labKey.replace(/[^a-z0-9]+/gi, "_")}`,
                 name: subj,
+                department_id: f.department_id ?? null,
+                cluster: f.cluster ?? null,
                 code: subj.replace(/[^A-Za-z0-9]/g, "").slice(0, 5).toUpperCase(),
                 hoursPerWeek: 2,
                 facultyIds: [String(f.id || f._id)],
@@ -594,7 +937,11 @@ export default function Timetable() {
                 parent_subject: parentSubject,
               });
             } else {
-              const existing = labsFromFaculty.find(l => l.name.toLowerCase() === labKey);
+              const existing = labsFromFaculty.find(l =>
+                l.name.toLowerCase() === subj.toLowerCase() &&
+                String(l.department_id ?? "") === String(f.department_id ?? "") &&
+                String(l.cluster ?? "") === String(f.cluster ?? "")
+              );
               if (existing && !existing.facultyIds.includes(String(f.id || f._id))) {
                 existing.facultyIds.push(String(f.id || f._id));
               }
@@ -603,8 +950,25 @@ export default function Timetable() {
         });
       });
 
+      const dbLabs = (labR.data || []).map(lab => ({
+        id: lab.id,
+        name: lab.lab_name,
+        code: lab.lab_code,
+        batch: lab.batch,
+        hoursPerWeek: lab.hours_per_week,
+        facultyIds: Array.isArray(lab.faculty_ids) ? lab.faculty_ids.map(String) : [],
+        pairedLabName: lab.paired_lab_name || null,
+        roomId: lab.room_id || null,
+        roomName: lab.room_name || null,
+        department_id: lab.department_id ?? null,
+        cluster: lab.cluster ?? null,
+        isFixed: false,
+      }));
       setLabConfig(prev => {
-        const manualLabs = prev.filter(l => !String(l.id).startsWith("fac_lab_"));
+        const manualLabs = dbLabs.map(lab => {
+          const existing = prev.find(l => String(l.id) === String(lab.id));
+          return existing ? { ...lab, hoursPerWeek: existing.hoursPerWeek, pairedLabName: existing.pairedLabName ?? lab.pairedLabName } : lab;
+        });
         const autoLabs = labsFromFaculty.map(autoLab => {
           const existing = prev.find(l => l.id === autoLab.id);
           return existing
@@ -614,27 +978,24 @@ export default function Timetable() {
         return [...manualLabs, ...autoLabs];
       });
 
-      const allLabNames = new Set();
-      labsFromFaculty.forEach(l => allLabNames.add(l.name));
-      const dbLabRes = await API.get("/labs/").catch(() => ({ data: [] }));
-      const dbLabs = (dbLabRes.data || []).map(lab => ({ name: lab.lab_name }));
-      dbLabs.forEach(l => allLabNames.add(l.name));
+      const allLabItems = [...dbLabs, ...labsFromFaculty];
 
       // ✅ FIXED: merge instead of overwrite — same pattern as subjects
       // above. Only genuinely new labs get auto-checked; the admin's
       // existing checkbox state survives a refresh.
       {
-        const currentLabNamesArr = [...allLabNames];
-        const newlySeenLabs = currentLabNamesArr.filter(n => !knownLabNamesRef.current.has(n));
-        if (newlySeenLabs.length > 0) {
-          knownLabNamesRef.current = new Set([...knownLabNamesRef.current, ...newlySeenLabs]);
-          try { localStorage.setItem("tt_knownLabNames", JSON.stringify([...knownLabNamesRef.current])); } catch { }
-          setSelectedLabs(prev => new Set([...prev, ...newlySeenLabs]));
-        } else if (knownLabNamesRef.current.size === 0) {
-          knownLabNamesRef.current = new Set(currentLabNamesArr);
-          try { localStorage.setItem("tt_knownLabNames", JSON.stringify(currentLabNamesArr)); } catch { }
-          setSelectedLabs(allLabNames);
-        }
+        const previousKnown = knownLabNamesRef.current;
+        const persistedLabKeys = [...previousKnown].filter(key => /^\d+$/.test(String(key)) || String(key).startsWith("fac_lab_") || String(key).startsWith("legacy:"));
+        setSelectedLabs(prev => {
+          const next = new Set(prev);
+          allLabItems.forEach(item => {
+            const key = labSelectionKey(item);
+            if (prev.has(key) || prev.has(item.name) || !previousKnown.has(key) && !previousKnown.has(item.name)) next.add(key);
+          });
+          return next;
+        });
+        knownLabNamesRef.current = new Set([...persistedLabKeys, ...allLabItems.map(labSelectionKey)]);
+        try { ttStorage.setItem(scopeStorageKey(effectiveDepartmentId, activeClusterVal, "tt_knownLabNames"), JSON.stringify([...knownLabNamesRef.current])); } catch { }
       }
 
       setInitialLoadDone(true);
@@ -661,7 +1022,7 @@ export default function Timetable() {
   // 🔥 UPGRADE #4: Auto-apply filters when they change
   useEffect(() => {
     applyFilters();
-  }, [filterAcademicYear, filterDepartment, filterSemester, savedList, showArchived]);
+  }, [filterAcademicYear, filterDepartment, filterCluster, filterSemester, savedList, showArchived]);
 
   // 🔥 ADD THIS RIGHT AFTER THE ABOVE:
   useEffect(() => {
@@ -681,7 +1042,7 @@ export default function Timetable() {
       if (cfg.institution_name) setInstitutionName(cfg.institution_name);
       if (cfg.institution_address) setInstitutionAddress(cfg.institution_address);
       if (cfg.department_name) setDepartmentName(cfg.department_name);
-      if (cfg.logo_url) setLogoUrl(cfg.logo_url.startsWith('http') ? cfg.logo_url : `http://localhost:8000${cfg.logo_url}`);
+      if (cfg.logo_url) setLogoUrl(cfg.logo_url.startsWith('http') ? cfg.logo_url : `${API_BASE_URL}${cfg.logo_url}`);
 
     }).catch(e => console.error("Config load error:", e));
   }, []);
@@ -720,23 +1081,71 @@ export default function Timetable() {
     setGrid(g);
   }, [data]);
 
-  useEffect(() => { try { localStorage.setItem("tt_subjectConfig", JSON.stringify(subjectConfig)); } catch { } }, [subjectConfig]);
-  useEffect(() => { try { localStorage.setItem("tt_pinnedSlots", JSON.stringify(pinnedSlots)); } catch { } }, [pinnedSlots]);
-  useEffect(() => { try { localStorage.setItem("tt_pairCopies", JSON.stringify(pairCopies)); } catch { } }, [pairCopies]);
-  useEffect(() => { try { localStorage.setItem("tt_selectedSubjects", JSON.stringify([...selectedSubjects])); } catch { } }, [selectedSubjects]);
-  useEffect(() => { try { localStorage.setItem("tt_selectedLabs", JSON.stringify([...selectedLabs])); } catch { } }, [selectedLabs]);
-  useEffect(() => { try { localStorage.setItem("tt_selectedPairs", JSON.stringify([...selectedPairs])); } catch { } }, [selectedPairs]);
-  useEffect(() => { try { localStorage.setItem("tt_selfPairs", JSON.stringify([...selfPairs])); } catch { } }, [selfPairs]);
-  useEffect(() => { try { localStorage.setItem("tt_page", JSON.stringify({ selCluster, selSemester, selSectionId, selRoomId, semesterType, hdr })); } catch { } }, [selCluster, selSemester, selSectionId, selRoomId, semesterType, hdr]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_subjectConfig"), JSON.stringify(subjectConfig)); } catch { }
+  }, [subjectConfig, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_pinnedSlots"), JSON.stringify(pinnedSlots)); } catch { }
+  }, [pinnedSlots, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_pairCopies"), JSON.stringify(pairCopies)); } catch { }
+  }, [pairCopies, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_selectedSubjects"), JSON.stringify([...selectedSubjects])); } catch { }
+  }, [selectedSubjects, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_selectedLabs"), JSON.stringify([...selectedLabs])); } catch { }
+  }, [selectedLabs, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_selectedPairs"), JSON.stringify([...selectedPairs])); } catch { }
+  }, [selectedPairs, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_selfPairs"), JSON.stringify([...selfPairs])); } catch { }
+  }, [selfPairs, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_hdr"), JSON.stringify(hdr)); } catch { }
+    try { ttStorage.setItem(scopeStorageKey(dept, clust, "tt_hdr"), JSON.stringify({ ...hdr, classTeacher: "" })); } catch { }
+  }, [hdr, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => {
+    const dept = selDepartment || currentUser.department_id;
+    const clust = isAdmin ? selCluster : (currentUser.cluster ?? selCluster);
+    if (!selSectionId || !selRoomId || hydratedScopeRef.current !== `${dept ?? "shared"}|${clust ?? 1}|${selSectionId ?? ""}`) return;
+    try { ttStorage.setItem(sectionStorageKey(dept, clust, selSectionId, "tt_roomId"), String(selRoomId)); } catch { }
+  }, [selRoomId, selDepartment, selCluster, selSectionId, isAdmin, currentUser.department_id, currentUser.cluster]);
+  useEffect(() => { try { ttStorage.setItem("tt_page", JSON.stringify({ selDepartment, selCluster, selSemester, selSectionId, selRoomId, semesterType })); } catch { } }, [selDepartment, selCluster, selSemester, selSectionId, selRoomId, semesterType]);
 
   const updateLab = (id, field, value) => setLabConfig(p => p.map(l => l.id === id ? { ...l, [field]: value } : l));
   
   const fetchBusySlots = useCallback(async (excludeSectionId) => {
     const sem = selSection?.semester;
-    if (!sem || !hdr.academicYear) return [];
+    if (!sem || !hdr.academicYear?.trim()) return [];
     const res = await API.get("/saved-timetables/busy-slots", {
       params: {
-        academic_year: hdr.academicYear,
+        academic_year: hdr.academicYear.trim(),
         parity: sem % 2 === 1 ? "odd" : "even",
         ...(excludeSectionId ? { exclude_section_id: excludeSectionId } : {}),
       },
@@ -759,38 +1168,124 @@ export default function Timetable() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [initialLoadDone, selSectionId, fetchBusySlots]);
 
-  const isBusyElsewhere = useCallback((name, day, time, span) =>
-    coveredTimes(PERIOD_SLOTS, time, span).some(t => (othersMap[`${day}|${t}|${normFac(name)}`] || []).length > 0),
+  const isBusyElsewhere = useCallback((name, day, time, span, facultyId = null) =>
+    coveredTimes(PERIOD_SLOTS, time, span).some(t =>
+      (facultyId != null && (othersMap[`${day}|${t}|id:${facultyId}`] || []).length > 0) ||
+      (othersMap[`${day}|${t}|${normFac(name)}`] || []).length > 0
+    ),
   [othersMap, PERIOD_SLOTS]);
+
+  const isRoomBusyModal = useCallback((roomId, day, time) => {
+    if (!roomId || !day || !time) return false;
+    const inDb = dbBusy.some(b =>
+      String(b.room_id || "") === String(roomId) &&
+      b.day === day &&
+      coveredTimes(PERIOD_SLOTS, b.time, b.span).includes(time)
+    );
+    if (inDb) return true;
+    const curId = String(selSectionId);
+    return Object.entries(allSectionGrids).some(([sid, otherEntries]) => {
+      if (String(sid) === curId) return false;
+      const curSec = sections.find(s => String(s.id) === curId);
+      const otherSec = sections.find(s => String(s.id) === String(sid));
+      if (curSec && otherSec && (curSec.semester % 2 !== otherSec.semester % 2)) return false;
+      return (otherEntries || []).some(other => {
+        if (other.day !== day) return false;
+        if (!coveredTimes(PERIOD_SLOTS, other.time, other.span).includes(time)) return false;
+        const otherUnits = other.isBatchSplit ? [other.batchA || {}, other.batchB || {}] : [other];
+        return otherUnits.some(ou => String(ou.room_id || ou.roomId || selRoomId || "") === String(roomId));
+      });
+    });
+  }, [dbBusy, PERIOD_SLOTS, allSectionGrids, selSectionId, sections, selRoomId]);
 
   const checkConflicts = useCallback((newEntries, sectionId, dbBusyOverride) => {
     const curId = String(sectionId);
+    const busyRows = dbBusyOverride ?? dbBusy;
     const map = buildOthersMap({
-      curId, grids: allSectionGrids, busy: dbBusyOverride ?? dbBusy, periodSlots: PERIOD_SLOTS, sections,
+      curId, grids: allSectionGrids, busy: busyRows, periodSlots: PERIOD_SLOTS, sections,
     });
     const labelOf = (sid) => {
       const sec = sections.find(s => String(s.id) === String(sid));
       if (sec) return `C${sec.cluster ?? 1}-Sem${sec.semester}-${sec.section_name}`;
-      const b = (dbBusyOverride ?? dbBusy).find(x => String(x.section_id) === String(sid));
+      const b = busyRows.find(x => String(x.section_id) === String(sid));
       return b?.section_label || String(sid);
     };
     const found = [], foundDetails = [], seen = new Set();
-    newEntries.forEach(e => entryFaculty(e).forEach(f => {
-      const clashing = new Set();
-      coveredTimes(PERIOD_SLOTS, e.time, e.span).forEach(t =>
-        (map[`${e.day}|${t}|${normFac(f)}`] || []).forEach(s => clashing.add(s)));
-      if (clashing.size === 0) return;
-      const dk = `${e.day}|${e.time}|${normFac(f)}`;
-      if (seen.has(dk)) return;
-      seen.add(dk);
-      const labels = [labelOf(curId), ...[...clashing].map(labelOf)];
-      found.push(`⚠ ${f} → ${e.day} ${e.time} (${labels.join(" vs ")})`);
-      foundDetails.push({ day: e.day, time: e.time, facultyName: f, sectionLabels: labels });
-    }));
+    newEntries.forEach(e => {
+      const units = e.isBatchSplit ? [e.batchA || {}, e.batchB || {}] : [e];
+      units.forEach(unit => {
+        const unitIds = unit.faculty_ids || (unit.faculty_id != null ? [unit.faculty_id] : []);
+        const names = (unit.facultyName || (!e.isBatchSplit ? e.facultyName : "") || "")
+          .split("/").map(n => n.trim()).filter(n => n && n !== "-" && n !== "—");
+        const targets = unitIds.length
+          ? unitIds.map((fid, idx) => ({ fid, name: names[idx] || names[0] || facultyList.find(f => String(f.id || f._id) === String(fid))?.name || `Faculty #${fid}` }))
+          : names.map(name => ({ fid: null, name }));
+        targets.forEach(({ fid, name }) => {
+          const clashing = new Set();
+          coveredTimes(PERIOD_SLOTS, e.time, e.span).forEach(t => {
+            if (fid != null) (map[`${e.day}|${t}|id:${fid}`] || []).forEach(s => clashing.add(s));
+            else (map[`${e.day}|${t}|${normFac(name)}`] || []).forEach(s => clashing.add(s));
+          });
+          if (clashing.size === 0) return;
+          const dk = `${e.day}|${e.time}|${fid != null ? `id:${fid}` : normFac(name)}`;
+          if (seen.has(dk)) return;
+          seen.add(dk);
+          const labels = [labelOf(curId), ...[...clashing].map(labelOf)];
+          found.push(`⚠ ${name} → ${e.day} ${e.time} (${labels.join(" vs ")})`);
+          foundDetails.push({ day: e.day, time: e.time, facultyName: name, sectionLabels: labels });
+        });
+      });
+    });
+    const checkedRooms = new Set();
+    const resolveUnitRoomId = (unit) => unit.room_id || rooms.find(r =>
+      unit.roomName && (r.room_name || "").trim().toLowerCase() === unit.roomName.trim().toLowerCase()
+    )?.id || selRoomId;
+    newEntries.forEach(e => {
+      const units = e.isBatchSplit ? [e.batchA || {}, e.batchB || {}] : [e];
+      units.forEach(unit => {
+        const selectedRoom = resolveUnitRoomId(unit);
+        if (!selectedRoom) return;
+        const entryTimes = coveredTimes(PERIOD_SLOTS, e.time, e.span);
+        const collisions = busyRows.filter(b =>
+          String(b.room_id || "") === String(selectedRoom) &&
+          b.day === e.day &&
+          coveredTimes(PERIOD_SLOTS, b.time, b.span).some(t => entryTimes.includes(t))
+        );
+        collisions.forEach(b => {
+          const key = `${e.day}|${e.time}|${selectedRoom}|${b.section_id}`;
+          if (checkedRooms.has(key)) return;
+          checkedRooms.add(key);
+          const roomName = rooms.find(r => String(r.id) === String(selectedRoom))?.room_name || "Selected room";
+          const otherLabel = labelOf(String(b.section_id));
+          found.push(`⚠ ${roomName} → ${e.day} ${e.time} (${labelOf(curId)} vs ${otherLabel})`);
+          foundDetails.push({ day: e.day, time: e.time, facultyName: roomName, sectionLabels: [labelOf(curId), otherLabel] });
+        });
+        Object.entries(allSectionGrids).forEach(([sid, otherEntries]) => {
+          if (String(sid) === curId) return;
+          const curSec = sections.find(s => String(s.id) === curId);
+          const otherSec = sections.find(s => String(s.id) === String(sid));
+          if (curSec && otherSec && (curSec.semester % 2 !== otherSec.semester % 2)) return;
+          (otherEntries || []).forEach(other => {
+            if (other.day !== e.day) return;
+            const otherTimes = coveredTimes(PERIOD_SLOTS, other.time, other.span);
+            if (!otherTimes.some(t => entryTimes.includes(t))) return;
+            const otherUnits = other.isBatchSplit ? [other.batchA || {}, other.batchB || {}] : [other];
+            if (!otherUnits.some(ou => String(resolveUnitRoomId(ou) || "") === String(selectedRoom))) return;
+            const key = `${e.day}|${e.time}|${selectedRoom}|${sid}`;
+            if (checkedRooms.has(key)) return;
+            checkedRooms.add(key);
+            const roomName = rooms.find(r => String(r.id) === String(selectedRoom))?.room_name || "Selected room";
+            const otherLabel = labelOf(String(sid));
+            found.push(`⚠ ${roomName} → ${e.day} ${e.time} (${labelOf(curId)} vs ${otherLabel})`);
+            foundDetails.push({ day: e.day, time: e.time, facultyName: roomName, sectionLabels: [labelOf(curId), otherLabel] });
+          });
+        });
+      });
+    });
     setConflicts(found);
     setConflictDetails(foundDetails);
     return found;
-  }, [allSectionGrids, sections, dbBusy, PERIOD_SLOTS]);
+  }, [allSectionGrids, sections, dbBusy, PERIOD_SLOTS, rooms, selRoomId, facultyList]);
 
   const handleGenerate = useCallback(async () => {
     if (!selSectionId) { toast$("Please select a section before generating!", "error"); return; }
@@ -806,7 +1301,8 @@ export default function Timetable() {
       setDbBusy(dbBusyList);
     } catch (err) {
       console.error("busy-slots fetch failed:", err);
-      toast$("Couldn't load other sections' saved timetables — avoiding clashes with this session's sections only", "warn");
+      toast$("Could not load this department's saved timetables. Try again before generating.", "error");
+      return;
     }
     const getFacName = id => {
       if (!id) return "—";
@@ -818,7 +1314,33 @@ export default function Timetable() {
     });
     const blockedFacSlots = new Set(Object.keys(othersMapGen)); // still used by the toast below
 
-    const isFacBlocked = (facultyName, day, time) => {
+    const busyRoomSlots = new Set();
+    dbBusyList.forEach(b => {
+      if (!b.room_id || !b.day) return;
+      coveredTimes(PERIOD_SLOTS, b.time, b.span).forEach(t => busyRoomSlots.add(`${b.day}|${t}|${b.room_id}`));
+    });
+    Object.entries(allSectionGrids).forEach(([sid, otherEntries]) => {
+      if (String(sid) === String(selSectionId)) return;
+      const otherSec = sections.find(s => String(s.id) === String(sid));
+      if (selSection && otherSec && (selSection.semester % 2 !== otherSec.semester % 2)) return;
+      (otherEntries || []).forEach(other => {
+        const units = other.isBatchSplit ? [other.batchA || {}, other.batchB || {}] : [other];
+        units.forEach(ou => {
+          if (!ou.room_id || !other.day) return;
+          coveredTimes(PERIOD_SLOTS, other.time, other.span).forEach(t => busyRoomSlots.add(`${other.day}|${t}|${ou.room_id}`));
+        });
+      });
+    });
+
+    const isRoomBlocked = (roomId, day, time) => {
+      if (!roomId || !day || !time) return false;
+      return busyRoomSlots.has(`${day}|${time}|${roomId}`);
+    };
+
+    const isFacBlocked = (facultyName, day, time, facultyIds = null) => {
+      if (Array.isArray(facultyIds) && facultyIds.length > 0) {
+        if (facultyIds.some(fid => (othersMapGen[`${day}|${time}|id:${fid}`] || []).length > 0)) return true;
+      }
       if (!facultyName || facultyName === "—" || facultyName === "-" || facultyName === "") return false;
       return (othersMapGen[`${day}|${time}|${normFac(facultyName)}`] || []).length > 0;
     };
@@ -841,24 +1363,27 @@ export default function Timetable() {
 
     Object.entries(pinnedSlots).forEach(([key, pin]) => {
       const [pDay, pTime] = key.split("|");
-      const lCfgPin = pin.isLab ? labConfig.find(l => l.name === pin.subject) : null;
+      const lCfgPin = pin.isLab ? activeLabConfig.find(l => l.name === pin.subject) : null;
+      const subCfgPin = !pin.isLab ? activeSubjectConfig.find(s => s.subject === pin.subject) : null;
+      const facIdsPin = pin.isLab
+        ? (lCfgPin?.facultyIds || []).map(Number).filter(Number.isInteger)
+        : (subCfgPin?.theoryFacultyId ? [Number(subCfgPin.theoryFacultyId)] : []);
       const facName = pin.isLab
         ? (lCfgPin?.facultyIds || []).map(id => getFacName(id)).filter(f => f && f !== "—").join("/") || "—"
-        : getFacName(subjectConfig.find(s => s.subject === pin.subject)?.theoryFacultyId || "");
+        : getFacName(subCfgPin?.theoryFacultyId || "");
 
       if (pin.isLab && pin.batchBSubject) {
-        const lCfgPinB = labConfig.find(l => l.name === pin.batchBSubject);
+        const lCfgPinB = activeLabConfig.find(l => l.name === pin.batchBSubject);
+        const facIdsPinB = (lCfgPinB?.facultyIds || []).map(Number).filter(Number.isInteger);
         const facNameB = (lCfgPinB?.facultyIds || []).map(id => getFacName(id)).filter(f => f && f !== "—").join("/") || "—";
         const pinPairKey = [pin.subject, pin.batchBSubject].sort().join("|");
         const pinOccIdx = pinPairOccurrenceCount[pinPairKey] || 0;
         pinPairOccurrenceCount[pinPairKey] = pinOccIdx + 1;
         const pinSwap = pinOccIdx % 2 === 1;
-        const sideA = pinSwap
-          ? { subject: pin.batchBSubject, facultyName: facNameB, roomName: lCfgPinB?.roomName || null }
-          : { subject: pin.subject, facultyName: facName, roomName: lCfgPin?.roomName || null };
-        const sideB = pinSwap
-          ? { subject: pin.subject, facultyName: facName, roomName: lCfgPin?.roomName || null }
-          : { subject: pin.batchBSubject, facultyName: facNameB, roomName: lCfgPinB?.roomName || null };
+        const unitA = { subject: pin.subject, facultyName: facName, faculty_ids: facIdsPin, roomName: lCfgPin?.roomName || null, room_id: lCfgPin?.roomId || (selRoomId ? Number(selRoomId) : null) };
+        const unitB = { subject: pin.batchBSubject, facultyName: facNameB, faculty_ids: facIdsPinB, roomName: lCfgPinB?.roomName || null, room_id: lCfgPinB?.roomId || (selRoomId ? Number(selRoomId) : null) };
+        const sideA = pinSwap ? unitB : unitA;
+        const sideB = pinSwap ? unitA : unitB;
         finalData.push({
           day: pDay, time: pTime, isLab: true, span: 2, isPinned: true, isBatchSplit: true,
           batchA: sideA,
@@ -870,14 +1395,20 @@ export default function Timetable() {
         let pinSpan = 1;
         if (!pin.isLab) {
           const p0 = getSlotIndex(pTime);
-          const wantedDoubles = parseInt(subjectConfig.find(s => s.subject === pin.subject)?.doublePerWeek) || 0;
+          const wantedDoubles = parseInt(subCfgPin?.doublePerWeek) || 0;
           if (p0 !== -1 && p0 + 1 < PERIOD_SLOTS.length && (pinnedDoubleCount[pin.subject] || 0) < wantedDoubles) {
             const nextTime = PERIOD_SLOTS[p0 + 1].time;
             const adjacent = SLOTS.findIndex(s => s.time === nextTime) === SLOTS.findIndex(s => s.time === pTime) + 1;
             if (adjacent && !occupiedKeys.has(`${pDay}|${p0 + 1}`) && !pinnedSlots[`${pDay}|${nextTime}`]) pinSpan = 2;
           }
         }
-        finalData.push({ day: pDay, time: pTime, subject: pin.subject, isLab: pin.isLab, span: pin.isLab ? 2 : pinSpan, isDouble: !pin.isLab && pinSpan === 2, isPinned: true, facultyName: facName, roomName: pin.isLab ? (lCfgPin?.roomName || null) : undefined });
+        const pinRoomId = pin.isLab ? (lCfgPin?.roomId || (selRoomId ? Number(selRoomId) : null)) : (selRoomId ? Number(selRoomId) : null);
+        finalData.push({
+          day: pDay, time: pTime, subject: pin.subject, isLab: pin.isLab, span: pin.isLab ? 2 : pinSpan,
+          isDouble: !pin.isLab && pinSpan === 2, isPinned: true, facultyName: facName,
+          faculty_id: facIdsPin.length === 1 ? facIdsPin[0] : null, faculty_ids: facIdsPin,
+          room_id: pinRoomId, roomName: pin.isLab ? (lCfgPin?.roomName || null) : undefined,
+        });
         if (!pin.isLab && pinSpan === 2) pinnedDoubleCount[pin.subject] = (pinnedDoubleCount[pin.subject] || 0) + 1;
       }
 
@@ -929,7 +1460,7 @@ export default function Timetable() {
     }
 
     const getLabFacName = (labName) => {
-      const lCfg = labConfig.find(l => l.name === labName) || {};
+      const lCfg = activeLabConfig.find(l => l.name === labName) || {};
       const ids = lCfg.facultyIds || [];
       return ids.map(id => getFacName(id)).filter(f => f && f !== "—").join("/") || "—";
     };
@@ -937,7 +1468,7 @@ export default function Timetable() {
     // ✅ SIMPLIFIED — fixed order only, no day-based reversal. Whichever
     // lab is stored as batch "A" is always Batch 1 for every occurrence.
     const getPairOrder = (labA, labB) => {
-      const aIsBatchA = labConfig.find(l => l.name === labA)?.batch === "A";
+      const aIsBatchA = activeLabConfig.find(l => l.name === labA)?.batch === "A";
       return aIsBatchA ? [labA, labB] : [labB, labA];
     };
 
@@ -947,7 +1478,7 @@ export default function Timetable() {
     // 1) Every checked cross-lab pairing → expanded into `copies` units.
     const seenPairKeys = new Set();
     const pairUnits = [];
-    labConfig.forEach(lab => {
+    activeLabConfig.forEach(lab => {
       parsePairedNames(lab.pairedLabName).forEach(partnerName => {
         if (partnerName === lab.name) return;
         const pairKey = [lab.name, partnerName].sort().join("|");
@@ -978,8 +1509,8 @@ export default function Timetable() {
     // 3) Every individually-checked lab NOT already used above → single.
     const involvedInAnyPair = new Set();
     [...pairUnits, ...selfPairUnits].forEach(u => { involvedInAnyPair.add(u.a); involvedInAnyPair.add(u.b); });
-    const singleUnits = labConfig
-      .filter(l => selectedLabs.has(l.name) && !involvedInAnyPair.has(l.name) && !allPinnedLabNames.has(l.name))
+    const singleUnits = activeLabConfig
+      .filter(l => selectedLabs.has(labSelectionKey(l)) && !involvedInAnyPair.has(l.name) && !allPinnedLabNames.has(l.name))
       .map(l => ({ type: "single", lab: l.name }));
 
     const allLabUnits = shuffle([...pairUnits, ...selfPairUnits, ...singleUnits]);
@@ -1028,7 +1559,7 @@ export default function Timetable() {
           pairOccurrenceCount[unit.pairKey] = occIdx + 1;
           const swapThis = occIdx % 2 === 1;
           const [orderedA, orderedB] = getPairOrder(unit.a, unit.b);
-                    const [batch1Name, batch2Name] = unit.swap ? [orderedB, orderedA] : [orderedA, orderedB];
+          const [batch1Name, batch2Name] = swapThis ? [orderedB, orderedA] : [orderedA, orderedB];
           let placedPair = false;
           for (let attempt = 0; attempt < labSlotOptions.length; attempt++) {
             const pair = labSlotOptions[(baseCursor + slotOffset + attempt) % labSlotOptions.length];
@@ -1039,16 +1570,28 @@ export default function Timetable() {
             // A lab can take this slot only if at least one of its assigned
             // faculty is free for BOTH periods; busy ones sit this slot out.
             const t1 = PERIOD_SLOTS[i1]?.time;
-            const freeFacsOf = (labName) => getLabFacName(labName).split("/").map(s => s.trim())
-              .filter(f => f && f !== "—" && !isFacBlocked(f, day, t0) && !isFacBlocked(f, day, t1));
-            const hasFac = (labName) => getLabFacName(labName) !== "—";
-            const freeA = freeFacsOf(batch1Name), freeB = freeFacsOf(batch2Name);
-            if ((hasFac(batch1Name) && freeA.length === 0) || (hasFac(batch2Name) && freeB.length === 0)) continue;
-            const getLabRoomName = (labName) => labConfig.find(l => l.name === labName)?.roomName || null;
+            const labCfgA = activeLabConfig.find(l => l.name === batch1Name);
+            const labCfgB = activeLabConfig.find(l => l.name === batch2Name);
+            const roomIdA = labCfgA?.roomId || (selRoomId ? Number(selRoomId) : null);
+            const roomIdB = labCfgB?.roomId || (selRoomId ? Number(selRoomId) : null);
+            if (isRoomBlocked(roomIdA, day, t0) || isRoomBlocked(roomIdA, day, t1)) continue;
+            if (isRoomBlocked(roomIdB, day, t0) || isRoomBlocked(roomIdB, day, t1)) continue;
+            if (roomIdA && roomIdB && String(roomIdA) === String(roomIdB)) continue;
+            const freeFacIdsOf = (labCfg) => (labCfg?.facultyIds || [])
+              .filter(fid => {
+                const name = getFacName(fid);
+                return name !== "—" && !isFacBlocked(name, day, t0, [fid]) && !isFacBlocked(name, day, t1, [fid]);
+              });
+            const hasFacA = (labCfgA?.facultyIds || []).length > 0;
+            const hasFacB = (labCfgB?.facultyIds || []).length > 0;
+            const freeIdsA = freeFacIdsOf(labCfgA), freeIdsB = freeFacIdsOf(labCfgB);
+            if ((hasFacA && freeIdsA.length === 0) || (hasFacB && freeIdsB.length === 0)) continue;
+            const freeA = freeIdsA.map(getFacName);
+            const freeB = freeIdsB.map(getFacName);
             finalData.push({
               day, time: t0, isLab: true, span: 2, isBatchSplit: true,
-              batchA: { subject: batch1Name, facultyName: hasFac(batch1Name) ? freeA.join("/") : "—", roomName: getLabRoomName(batch1Name) },
-              batchB: { subject: batch2Name, facultyName: hasFac(batch2Name) ? freeB.join("/") : "—", roomName: getLabRoomName(batch2Name) },
+              batchA: { subject: batch1Name, facultyName: hasFacA ? freeA.join("/") : "—", faculty_ids: freeIdsA.map(Number), roomName: labCfgA?.roomName || null, room_id: roomIdA },
+              batchB: { subject: batch2Name, facultyName: hasFacB ? freeB.join("/") : "—", faculty_ids: freeIdsB.map(Number), roomName: labCfgB?.roomName || null, room_id: roomIdB },
             });
             occupiedKeys.add(`${day}|${i0}`);
             occupiedKeys.add(`${day}|${i1}`);
@@ -1061,8 +1604,9 @@ export default function Timetable() {
         }
 
         const labName = unit.lab;
-        const lCfg = labConfig.find(l => l.name === labName) || {};
+        const lCfg = activeLabConfig.find(l => l.name === labName) || {};
         const ids = lCfg.facultyIds || [];
+        const labRoomId = lCfg.roomId || (selRoomId ? Number(selRoomId) : null);
         // ✅ FIXED: previously one faculty was picked at random BEFORE
         // knowing the day/slot, so a lab with several assigned faculty
         // could fail to place (or quietly block out a slot) just because
@@ -1086,11 +1630,13 @@ export default function Timetable() {
           if (!t0) continue;
 
           const t1 = PERIOD_SLOTS[i1]?.time;
-          const freeCandidateId = candidateIds.find(cid => !isFacBlocked(getFacName(cid), day, t0) && !isFacBlocked(getFacName(cid), day, t1));
+          if (isRoomBlocked(labRoomId, day, t0) || isRoomBlocked(labRoomId, day, t1)) continue;
+          const freeCandidateId = candidateIds.find(cid => !isFacBlocked(getFacName(cid), day, t0, cid ? [cid] : null) && !isFacBlocked(getFacName(cid), day, t1, cid ? [cid] : null));
           if (freeCandidateId === undefined) continue;
 
           const facName = getFacName(freeCandidateId) || "—";
-          finalData.push({ day, time: t0, subject: labName, isLab: true, span: 2, facultyName: facName, labDisplay: getDisplay(freeCandidateId), roomName: lCfg.roomName || null });
+          const facNumId = freeCandidateId ? Number(freeCandidateId) : null;
+          finalData.push({ day, time: t0, subject: labName, isLab: true, span: 2, facultyName: facName, faculty_id: facNumId, faculty_ids: facNumId ? [facNumId] : [], labDisplay: getDisplay(freeCandidateId), roomName: lCfg.roomName || null, room_id: labRoomId });
           occupiedKeys.add(`${day}|${i0}`);
           occupiedKeys.add(`${day}|${i1}`);
           slotOffset++;
@@ -1108,12 +1654,13 @@ export default function Timetable() {
     const isLabNamedSubject = (name) => /\blab(oratory)?\b/i.test(name || "");
 
     const theoryTokens = [];
-    subjectConfig.filter(sc => selectedSubjects.has(sc.subject) && (!selSection?.department_id || !sc.department_id || sc.department_id === selSection.department_id)).forEach(sc => {
+    activeSubjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc)) && (!selSection?.department_id || !sc.department_id || String(sc.department_id) === String(selSection.department_id))).forEach(sc => {
       const totalHours = parseInt(sc.hoursPerWeek) || 0;
       const pinned = pinnedSubjectCount[sc.subject] || 0;
       const remaining = Math.max(0, totalHours - pinned);
       if (remaining === 0) return;
 
+      const facId = sc.theoryFacultyId ? Number(sc.theoryFacultyId) : null;
       const facName = getFacName(sc.theoryFacultyId);
       const maxDoubles = Math.floor(remaining / 2);
 
@@ -1122,9 +1669,9 @@ export default function Timetable() {
       const singles = remaining - doubles * 2;
 
       for (let i = 0; i < doubles; i++)
-        theoryTokens.push({ subject: sc.subject, facultyName: facName, isDouble: true, isCore: sc.isCore, isLabNamed: forceAllDoubles });
+        theoryTokens.push({ subject: sc.subject, facultyName: facName, facultyId: facId, isDouble: true, isCore: sc.isCore, isLabNamed: forceAllDoubles });
       for (let i = 0; i < singles; i++)
-        theoryTokens.push({ subject: sc.subject, facultyName: facName, isDouble: false, isCore: sc.isCore, isLabNamed: forceAllDoubles });
+        theoryTokens.push({ subject: sc.subject, facultyName: facName, facultyId: facId, isDouble: false, isCore: sc.isCore, isLabNamed: forceAllDoubles });
     });
 
     const getFreeIndices = (day) =>
@@ -1148,8 +1695,10 @@ export default function Timetable() {
     // other on the grid (never across the break or lunch column).
     const validPairStart = new Set(labSlotOptions.map(p => p[0]));
 
+    const sectionRoomId = selRoomId ? Number(selRoomId) : null;
     const tryPlaceToken = (token, allowSameDay, ignoreFacBlock) => {
-      const { subject, facultyName, isDouble, isCore, isLabNamed } = token;
+      const { subject, facultyName, facultyId, isDouble, isCore, isLabNamed } = token;
+      const facIds = facultyId ? [facultyId] : [];
       if (!subjectDayUsed[subject]) subjectDayUsed[subject] = new Set();
 
       // Try the days with the most free pre-12:30 slots first, so every day's
@@ -1170,8 +1719,9 @@ export default function Timetable() {
             if (i1 !== i0 + 1 || !validPairStart.has(i0)) continue;
             const t0 = PERIOD_SLOTS[i0].time;
             const t1 = PERIOD_SLOTS[i1].time;
-            if (!ignoreFacBlock && (isFacBlocked(facultyName, day, t0) || isFacBlocked(facultyName, day, t1))) continue;
-            finalData.push({ day, time: t0, subject, isLab: !!isLabNamed, span: 2, isDouble: true, facultyName, isCore: !!isCore });
+            if (isRoomBlocked(sectionRoomId, day, t0) || isRoomBlocked(sectionRoomId, day, t1)) continue;
+            if (!ignoreFacBlock && (isFacBlocked(facultyName, day, t0, facIds) || isFacBlocked(facultyName, day, t1, facIds))) continue;
+            finalData.push({ day, time: t0, subject, isLab: !!isLabNamed, span: 2, isDouble: true, facultyName, faculty_id: facultyId, faculty_ids: facIds, room_id: sectionRoomId, isCore: !!isCore });
             occupiedKeys.add(`${day}|${i0}`);
             occupiedKeys.add(`${day}|${i1}`);
             subjectDayUsed[subject].add(day);
@@ -1180,8 +1730,9 @@ export default function Timetable() {
         } else {
           for (const idx of freeIdx) {
             const t = PERIOD_SLOTS[idx].time;
-            if (!ignoreFacBlock && isFacBlocked(facultyName, day, t)) continue;
-            const single = { day, time: t, subject, isLab: !!isLabNamed, span: 1, isDouble: false, facultyName, isCore: !!isCore };
+            if (isRoomBlocked(sectionRoomId, day, t)) continue;
+            if (!ignoreFacBlock && isFacBlocked(facultyName, day, t, facIds)) continue;
+            const single = { day, time: t, subject, isLab: !!isLabNamed, span: 1, isDouble: false, facultyName, faculty_id: facultyId, faculty_ids: facIds, room_id: sectionRoomId, isCore: !!isCore };
             finalData.push(single);
             movable.add(single);
             occupiedKeys.add(`${day}|${idx}`);
@@ -1202,17 +1753,18 @@ export default function Timetable() {
       const firstT = PERIOD_SLOTS[0]?.time;
       const firstCount = {};
       if (firstT) {
-        shuffle(DAYS).filter(d => !occupiedKeys.has(`${d}|0`)).forEach(day => {
+        shuffle(DAYS).filter(d => !occupiedKeys.has(`${d}|0`) && !isRoomBlocked(sectionRoomId, d, firstT)).forEach(day => {
           const cands = shuffledTokens.filter(t =>
             !t.isDouble && !t.isLabNamed && !/placement/i.test(t.subject || "") &&
             !(subjectDayUsed[t.subject] && subjectDayUsed[t.subject].has(day)) &&
-            !isFacBlocked(t.facultyName, day, firstT));
+            !isFacBlocked(t.facultyName, day, firstT, t.facultyId ? [t.facultyId] : []));
           if (cands.length === 0) return;
           const minCount = Math.min(...cands.map(t => firstCount[t.subject] || 0));
           const pool = cands.filter(t => (firstCount[t.subject] || 0) === minCount);
           const tok = pool[Math.floor(Math.random() * pool.length)];
           shuffledTokens.splice(shuffledTokens.indexOf(tok), 1);
-          const firstEntry = { day, time: firstT, subject: tok.subject, isLab: false, span: 1, isDouble: false, facultyName: tok.facultyName, isCore: !!tok.isCore };
+          const facIds = tok.facultyId ? [tok.facultyId] : [];
+          const firstEntry = { day, time: firstT, subject: tok.subject, isLab: false, span: 1, isDouble: false, facultyName: tok.facultyName, faculty_id: tok.facultyId, faculty_ids: facIds, room_id: sectionRoomId, isCore: !!tok.isCore };
           finalData.push(firstEntry);
           movable.add(firstEntry);
           occupiedKeys.add(`${day}|0`);
@@ -1253,10 +1805,11 @@ export default function Timetable() {
             for (let i = 0; i < PERIOD_SLOTS.length; i++) {
               if (!isMorningIdx(i) || occupiedKeys.has(`${day}|${i}`)) continue;
               const t = PERIOD_SLOTS[i].time;
+              if (isRoomBlocked(sectionRoomId, day, t)) continue;
               const cands = finalData.filter(e =>
                 movable.has(e) && e.span === 1 && !isMorningIdx(getSlotIndex(e.time)) &&
                 (relaxed || e.day === day || !subjectOnDay(e.subject, day, e)) &&
-                !isFacBlocked(e.facultyName, day, t));
+                !isFacBlocked(e.facultyName, day, t, e.faculty_ids));
               if (cands.length === 0) continue;
               cands.sort((a, b) => (b.day === day ? 1 : 0) - (a.day === day ? 1 : 0));
               const e = cands[0];
@@ -1283,7 +1836,7 @@ export default function Timetable() {
     setData(finalData);
     const newAll = { ...allSectionGrids, [selSectionId]: finalData };
     setAllSectionGrids(newAll);
-    const found = checkConflicts(finalData, selSectionId);
+    const found = checkConflicts(finalData, selSectionId, dbBusyList);
     setShowConflictModal(found.length > 0);
     // Classes that couldn't be placed without a clash → popup to place them by hand
     setUnplacedItems(unplacedTheory.map((t, i) => ({
@@ -1293,7 +1846,7 @@ export default function Timetable() {
     setShowUnplacedModal(unplacedTheory.length > 0);
     setActiveTab("timetable");
 
-    const coreSubjectsTotal = subjectConfig.filter(sc => selectedSubjects.has(sc.subject) && sc.isCore && (!selSection?.department_id || !sc.department_id || sc.department_id === selSection.department_id)).length;
+    const coreSubjectsTotal = activeSubjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc)) && sc.isCore && (!selSection?.department_id || !sc.department_id || String(sc.department_id) === String(selSection.department_id))).length;
     const coreEntriesPlaced = finalData.filter(e => !e.isLab && e.isCore);
     const coreInMorning = coreEntriesPlaced.filter(e => isMorningSlot(e.time)).length;
     setGenSummary({
@@ -1321,7 +1874,7 @@ export default function Timetable() {
         toast$("✓ Timetable generated — no conflicts!");
       }
     }
-  }, [subjectConfig, labConfig, facultyList, selSectionId, allSectionGrids, checkConflicts, pinnedSlots, selectedPairs, pairCopies, DAYS, SLOTS, PERIOD_SLOTS, initialLoadDone]);
+  }, [activeSubjectConfig, activeLabConfig, facultyList, selSectionId, selSection, selRoomId, allSectionGrids, checkConflicts, pinnedSlots, selectedSubjects, selectedLabs, selectedPairs, selfPairs, pairCopies, DAYS, SLOTS, PERIOD_SLOTS, initialLoadDone, fetchBusySlots, sections]);
 
   const handleApplyConflictResolution = (selections, moves = {}) => {
     // swap one faculty inside an "A/B/C" list; drops duplicates if the new one is already there
@@ -1357,10 +1910,15 @@ export default function Timetable() {
         return e.isBatchSplit
           ? {
               ...e,
-              batchA: { ...e.batchA, facultyName: swapFac(e.batchA?.facultyName, c.facultyName, newFac.name) },
-              batchB: { ...e.batchB, facultyName: swapFac(e.batchB?.facultyName, c.facultyName, newFac.name) },
+              batchA: { ...e.batchA, facultyName: swapFac(e.batchA?.facultyName, c.facultyName, newFac.name), ...(e.batchA?.facultyName?.includes(c.facultyName) ? { faculty_id: Number(newFac.id || newFac._id), faculty_ids: [Number(newFac.id || newFac._id)] } : {}) },
+              batchB: { ...e.batchB, facultyName: swapFac(e.batchB?.facultyName, c.facultyName, newFac.name), ...(e.batchB?.facultyName?.includes(c.facultyName) ? { faculty_id: Number(newFac.id || newFac._id), faculty_ids: [Number(newFac.id || newFac._id)] } : {}) },
             }
-          : { ...e, facultyName: swapFac(e.facultyName, c.facultyName, newFac.name) };
+          : {
+              ...e,
+              facultyName: swapFac(e.facultyName, c.facultyName, newFac.name),
+              faculty_id: Number(newFac.id || newFac._id),
+              faculty_ids: [Number(newFac.id || newFac._id)],
+            };
       });
     });
     setData(updated);
@@ -1379,7 +1937,10 @@ export default function Timetable() {
     if (!placements.length) return;
     const added = placements.map(p => ({
       day: p.day, time: p.time, subject: p.subject, isLab: !!p.isLabNamed,
-      span: p.span, isDouble: p.span === 2, facultyName: p.facultyName, isCore: !!p.isCore,
+      span: p.span, isDouble: p.span === 2, facultyName: p.facultyName,
+      faculty_id: p.faculty_id ?? null, faculty_ids: p.faculty_ids || [],
+      room_id: p.room_id ?? (selRoomId ? Number(selRoomId) : null),
+      isCore: !!p.isCore,
     }));
     const updated = [...data, ...added];
     setData(updated);
@@ -1407,6 +1968,27 @@ export default function Timetable() {
   // 🔥 CHANGE #2: Make async with await
   const saveTimetable = async () => {
     if (!data.length) { toast$("Generate first!", "error"); return; }
+    if (!selSection || !selRoom) { toast$("Select a section and room before saving", "error"); return; }
+    if (!hdr.academicYear?.trim()) { toast$("Enter Academic Year before saving", "error"); return; }
+    if (genSummary?.unplaced?.length || unplacedItems.length) {
+      toast$("Place every remaining class before saving", "error");
+      setShowUnplacedModal(true);
+      return;
+    }
+    let latestBusy = dbBusy;
+    try {
+      latestBusy = await fetchBusySlots(selSection.id);
+      setDbBusy(latestBusy);
+    } catch {
+      toast$("Could not verify latest cross-section clashes — please retry", "error");
+      return;
+    }
+    const clientConflicts = checkConflicts(data, selSection.id, latestBusy);
+    if (clientConflicts.length) {
+      setShowConflictModal(true);
+      toast$("Resolve the displayed faculty/room conflicts before saving", "error");
+      return;
+    }
     try {
       // 🔥 VERIFY: Check if faculty names exist in timetable_data
       const hasValidFaculty = data.every(entry =>
@@ -1422,6 +2004,39 @@ export default function Timetable() {
         });
       }
 
+      const facultyIdsFor = (name) => (name || "").split("/").map(part => {
+        const exact = facultyList.filter(f =>
+          (f.name || "").trim().toLocaleLowerCase() === part.trim().toLocaleLowerCase() &&
+          (f.department_id == null || String(f.department_id) === String(selSection.department_id)) &&
+          (f.cluster == null || Number(f.cluster) === Number(selSection.cluster))
+        );
+        return exact.length === 1 ? Number(exact[0].id || exact[0]._id) : null;
+      }).filter(Number.isInteger);
+      const roomIdFor = (unit) => {
+        if (!unit?.roomName) return selRoom.id;
+        const exact = rooms.filter(r =>
+          (r.room_name || "").trim().toLocaleLowerCase() === unit.roomName.trim().toLocaleLowerCase() &&
+          (r.department_id == null || String(r.department_id) === String(selSection.department_id))
+        );
+        return exact.length === 1 ? exact[0].id : selRoom.id;
+      };
+      const normalizedData = data.map(entry => {
+        const addIds = unit => {
+          const ids = facultyIdsFor(unit?.facultyName);
+          return { ...unit, faculty_ids: ids, faculty_id: ids.length === 1 ? ids[0] : null, room_id: roomIdFor(unit) };
+        };
+        return entry.isBatchSplit
+          ? { ...entry, batchA: addIds(entry.batchA || {}), batchB: addIds(entry.batchB || {}) }
+          : { ...entry, ...addIds(entry) };
+      });
+      const missingFaculty = normalizedData.some(entry => entry.isBatchSplit
+        ? !entry.batchA?.faculty_ids?.length || !entry.batchB?.faculty_ids?.length
+        : !entry.faculty_ids?.length);
+      if (missingFaculty) {
+        toast$("Every class needs a current faculty assignment in this department and cluster", "error");
+        return;
+      }
+
       const saveData = {
         label: `C${selSection?.cluster ?? 1} · Sem${selSection?.semester || "?"} · ${selSection?.section_name || "?"} / ${selRoom?.room_name || "?"}`,
         section_id: selSection?.id || null,
@@ -1432,17 +2047,19 @@ export default function Timetable() {
         academic_year: hdr.academicYear,
         semester: selSection?.semester,
         cluster: selSection?.cluster ?? 1,
-        department_id: selDepartment || null,
+        department_id: selSection.department_id,
         type: "section",
         timetable_data: data,  // ← HAS facultyName
-        subject_config: subjectConfig,
-        lab_config: labConfig,
+        subject_config: activeSubjectConfig,
+        lab_config: activeLabConfig,
         pinned_slots: pinnedSlots,
       };
 
       // 🔥 LOG: Show what's being saved
       console.log("💾 Saving timetable:");
       console.log("   Section:", saveData.label);
+      saveData.timetable_data = normalizedData;
+      saveData.department_id = selSection.department_id;
       console.log("   Total entries:", data.length);
       console.log("   Faculty list:", [...new Set(data.map(e => e.facultyName).filter(f => f && f !== "—"))]);
       console.log("   Full data:", saveData);
@@ -1464,13 +2081,37 @@ export default function Timetable() {
       toast$("✓ Saved to database!");
     } catch (err) {
       console.error("❌ Save failed:", err);
-      toast$("Failed to save: " + err.message, "error");
+      const detail = err.response?.data?.detail;
+      const msg = typeof detail === "string"
+        ? detail
+        : detail?.message
+          ? `${detail.message}${Array.isArray(detail.conflicts) && detail.conflicts.length ? `: ${detail.conflicts[0]}` : ""}`
+          : err.message;
+      toast$("Failed to save: " + msg, "error");
     }
   };
 
   const loadSaved = tt => {
     // Clear faculty view selection
-
+    const targetDept = (isAdmin && tt.department_id != null) ? String(tt.department_id) : String(selDepartment);
+    const targetClust = (isAdmin && tt.cluster != null) ? Number(tt.cluster) : Number(selCluster);
+    const targetSecId = tt.section_id ? String(tt.section_id) : String(selSectionId);
+    const willChangeScopeOrSection =
+      targetDept !== String(selDepartment) ||
+      targetClust !== Number(selCluster) ||
+      targetSecId !== String(selSectionId);
+    if (willChangeScopeOrSection) {
+      skipNextDeptReadRef.current = true;
+      skipNextSectionClearRef.current = true;
+      hydratedScopeRef.current = `${targetDept || "shared"}|${targetClust || 1}|${targetSecId || ""}`;
+    }
+    if (isAdmin && tt.department_id != null && String(tt.department_id) !== String(selDepartment)) {
+      switchDepartment(String(tt.department_id), { preserveState: true });
+    }
+    if (isAdmin && tt.cluster != null) {
+      setSelCluster(Number(tt.cluster));
+    }
+    if (tt.semester != null) setSelSemester(Number(tt.semester));
     if (tt.timetable_data) setData(tt.timetable_data);
     if (tt.subject_config) setSubjectConfig(tt.subject_config);
     if (tt.lab_config) setLabConfig(tt.lab_config);
@@ -1541,11 +2182,15 @@ export default function Timetable() {
       console.log("   Result:", filtered.length);
     }
 
+    if (filterCluster) {
+      filtered = filtered.filter(tt => String(tt.cluster ?? "") === String(filterCluster));
+    }
+
     // 🔥 STEP 3: Set the final filtered list
     console.log("📊 Final:", filtered.length, "items");
     setFilteredSavedList(filtered);
 
-  }, [filterAcademicYear, filterDepartment, filterSemester, showArchived, savedList]);
+  }, [filterAcademicYear, filterDepartment, filterCluster, filterSemester, showArchived, savedList]);
 
   // 🔥 UPGRADE #4: Archive/Restore timetable
   const archiveSaved = async (id, isArchived = true) => {
@@ -1576,6 +2221,9 @@ export default function Timetable() {
       if (filterDepartment) {
         filtered = filtered.filter(tt => String(tt.department_id) === String(filterDepartment));
       }
+      if (filterCluster) {
+        filtered = filtered.filter(tt => String(tt.cluster ?? "") === String(filterCluster));
+      }
 
       // 6. 🔥 UPDATE: Set savedList first
       setSavedList(freshList);
@@ -1594,27 +2242,76 @@ export default function Timetable() {
 
   const saveEdit = (day, time) => {
     const v = cellInput.trim();
-    if (!v) { setData(p => p.filter(d => !(d.day === day && d.time === time))); setEditCell(null); return; }
+    if (!v) {
+      const cleared = data.filter(d => !(d.day === day && d.time === time));
+      setData(cleared);
+      if (selSectionId) {
+        setAllSectionGrids(prev => ({ ...prev, [selSectionId]: cleared }));
+        checkConflicts(cleared, selSectionId);
+      }
+      setEditCell(null);
+      return;
+    }
 
     // ✅ FIXED: a lab is now identified by matching against the actual
     // configured lab names (labConfig), not by checking whether the typed
     // text literally contains the word "lab" — real lab names like ADA,
     // DBMS, MC, PY don't contain that substring, which was causing every
     // edited lab cell to collapse from a 2-slot span down to 1.
-    const isLab = labConfig.some(l => l.name.toLowerCase() === v.toLowerCase())
-      || v.toLowerCase().includes("lab");
+    const matchedLab = activeLabConfig.find(l => l.name.toLowerCase() === v.toLowerCase());
+    const matchedSubj = activeSubjectConfig.find(s => s.subject.toLowerCase() === v.toLowerCase());
+    const isLab = !!matchedLab || v.toLowerCase().includes("lab");
+    const span = isLab ? 2 : 1;
+    let coveredSet = new Set([time]);
+    if (span === 2) {
+      const pi = PERIOD_SLOTS.findIndex(p => p.time === time);
+      const nextPeriod = pi !== -1 ? PERIOD_SLOTS[pi + 1] : null;
+      const si0 = SLOTS.findIndex(s => s.time === time);
+      const si1 = nextPeriod ? SLOTS.findIndex(s => s.time === nextPeriod.time) : -1;
+      if (!nextPeriod || si0 === -1 || si1 !== si0 + 1) {
+        toast$("A 2-period lab requires two consecutive teaching periods without a break", "error");
+        return;
+      }
+      coveredSet.add(nextPeriod.time);
+    }
 
-    const editedRoomName = isLab ? (labConfig.find(l => l.name.toLowerCase() === v.toLowerCase())?.roomName || null) : undefined;
-    setData(p => [
-      ...p.filter(d => !(d.day === day && d.time === time)),
-      { day, time, subject: v, isLab, span: isLab ? 2 : 1, facultyName: "—", roomName: editedRoomName },
-    ]);
+    const facIds = matchedLab
+      ? (matchedLab.facultyIds || []).map(Number).filter(Number.isInteger)
+      : (matchedSubj?.theoryFacultyId ? [Number(matchedSubj.theoryFacultyId)] : []);
+    const facNames = facIds
+      .map(id => facultyList.find(f => String(f.id || f._id) === String(id))?.name)
+      .filter(Boolean);
+    const facultyName = facNames.join("/") || "—";
+    const editedRoomId = matchedLab?.roomId || (selRoomId ? Number(selRoomId) : null);
+    const editedRoomName = matchedLab?.roomName || undefined;
+
+    const updated = [
+      ...data.filter(d => !(d.day === day && coveredTimes(PERIOD_SLOTS, d.time, d.span).some(t => coveredSet.has(t)))),
+      {
+        day,
+        time,
+        subject: matchedLab?.name || matchedSubj?.subject || v,
+        isLab,
+        span,
+        isCore: !!matchedSubj?.isCore,
+        facultyName,
+        faculty_id: facIds.length === 1 ? facIds[0] : null,
+        faculty_ids: facIds,
+        room_id: editedRoomId,
+        roomName: editedRoomName,
+      },
+    ];
+    setData(updated);
+    if (selSectionId) {
+      setAllSectionGrids(prev => ({ ...prev, [selSectionId]: updated }));
+      checkConflicts(updated, selSectionId);
+    }
     setEditCell(null);
   };
 
   const allSubjectLabOptions = () => [
-    ...subjectConfig.map(s => ({ value: s.subject, label: s.subject, isLab: false })),
-    ...labConfig.map(l => ({ value: l.name, label: l.name + " (LAB)", isLab: true })),
+    ...activeSubjectConfig.map(s => ({ value: s.subject, label: s.subject, isLab: false })),
+    ...activeLabConfig.map(l => ({ value: l.name, label: l.name + " (LAB)", isLab: true })),
   ];
 
   const openPinModal = (day, time) => {
@@ -1637,7 +2334,7 @@ export default function Timetable() {
         // ✅ A lab may have multiple partners now — auto-attach defaults
         // to the first one. Use the PAIR chips in "Pin Subjects & Labs to
         // Slots" to pin a specific partner combo instead.
-        const pairedNames = parsePairedNames(labConfig.find(l => l.name === pinSubjectSel)?.pairedLabName);
+        const pairedNames = parsePairedNames(activeLabConfig.find(l => l.name === pinSubjectSel)?.pairedLabName);
         if (pairedNames.length > 0) pinEntry.batchBSubject = pairedNames[0];
       }
       setPinnedSlots(p => ({ ...p, [key]: pinEntry }));
@@ -1732,10 +2429,9 @@ export default function Timetable() {
             <div style={{ fontSize: "11px", color: "#64748B", fontFamily: "Sora,sans-serif", marginBottom: "16px" }}>Save current timetable to your collection</div>
             <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "12px", padding: "14px 16px", marginBottom: "16px" }}>
               <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px", fontFamily: "Sora,sans-serif" }}>🏢 Department</div>
-              <select style={{ ...selectSt, width: "100%", minWidth: "100%" }} value={selDepartment} onChange={e => setSelDepartment(e.target.value)}>
-                <option value="">— Select Department —</option>
-                {departments.map(d => <option key={d.id} value={d.id}>{d.name} ({d.code})</option>)}
-              </select>
+              <div style={{ color: "#F0EDE8", fontSize: 13 }}>
+                {departments.find(d => String(d.id) === String(selSection?.department_id))?.name || "Select a section first"}
+              </div>
             </div>
             <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "12px", padding: "14px 16px", marginBottom: "16px" }}>
               <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px", fontFamily: "Sora,sans-serif" }}>📋 Summary</div>
@@ -1745,7 +2441,7 @@ export default function Timetable() {
               <div style={{ fontSize: "12px", color: "#F0EDE8", fontFamily: "'JetBrains Mono',monospace", marginTop: "4px" }}>Academic Year: <strong>{hdr.academicYear}</strong></div>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "16px" }}>
-              <button onClick={() => { saveTimetable(); setSaveModal(false); }} style={{ padding: "12px", background: "linear-gradient(135deg,#10B981,#059669)", color: "#fff", border: "none", borderRadius: "10px", cursor: "pointer", fontWeight: "700", fontSize: "13px", fontFamily: "Sora,sans-serif" }}>✓ Save</button>
+              <button onClick={saveTimetable} style={{ padding: "12px", background: "linear-gradient(135deg,#10B981,#059669)", color: "#fff", border: "none", borderRadius: "10px", cursor: "pointer", fontWeight: "700", fontSize: "13px", fontFamily: "Sora,sans-serif" }}>✓ Save</button>
               <button onClick={() => setSaveModal(false)} style={{ padding: "12px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "10px", color: "#94A3B8", cursor: "pointer", fontSize: "13px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}>Cancel</button>
             </div>
           </div>
@@ -1761,7 +2457,7 @@ export default function Timetable() {
             {/* Department selector - full width */}
             <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "12px", padding: "14px 16px", marginBottom: "16px" }}>
               <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px", fontFamily: "Sora,sans-serif" }}>🏢 Department</div>
-              <select style={{ ...selectSt, width: "100%", minWidth: "100%" }} value={selDepartment} onChange={e => setSelDepartment(e.target.value)}>
+              <select style={{ ...selectSt, width: "100%", minWidth: "100%" }} value={selDepartment} onChange={e => switchDepartment(e.target.value)}>
                 <option value="">— Select Department —</option>
                 {departments.map(d => <option key={d.id} value={d.id}>{d.name} ({d.code})</option>)}
               </select>
@@ -1790,14 +2486,14 @@ export default function Timetable() {
             <div style={{ fontSize: "11px", color: "#64748B", fontFamily: "Sora,sans-serif", marginBottom: "20px" }}>{pinModal.day} · {pinModal.time}</div>
             <select value={pinSubjectSel} onChange={e => setPinSubjectSel(e.target.value)} style={{ ...selectSt, width: "100%", fontSize: "14px", padding: "10px 12px", marginBottom: "18px" }} autoFocus>
               <option value="">— Remove pin —</option>
-              {subjectConfig.length > 0 && <optgroup label="── Subjects ──">{subjectConfig.map(s => <option key={s.subject} value={s.subject}>{s.subject} ({s.code})</option>)}</optgroup>}
-              {labConfig.length > 0 && <optgroup label="── Labs ──">{labConfig.map(l => <option key={l.id} value={l.name}>{l.name} (LAB)</option>)}</optgroup>}
+              {activeSubjectConfig.length > 0 && <optgroup label="── Subjects ──">{activeSubjectConfig.map(s => <option key={subjectSelectionKey(s)} value={s.subject}>{s.subject} ({s.code})</option>)}</optgroup>}
+              {activeLabConfig.length > 0 && <optgroup label="── Labs ──">{activeLabConfig.map(l => <option key={l.id} value={l.name}>{l.name} (LAB)</option>)}</optgroup>}
             </select>
             {/* ✅ Batch 2 pairing is now read-only here — it reflects
                 whatever was set in the top-level Batch Pairing section
                 on the Config tab, not a separate choice made per-pin. */}
             {allSubjectLabOptions().find(o => o.value === pinSubjectSel)?.isLab && (() => {
-              const pairedNames = parsePairedNames(labConfig.find(l => l.name === pinSubjectSel)?.pairedLabName);
+              const pairedNames = parsePairedNames(activeLabConfig.find(l => l.name === pinSubjectSel)?.pairedLabName);
               return pairedNames.length > 0 ? (
                 <div style={{ marginBottom: "18px", padding: "9px 12px", background: "rgba(52,211,153,0.08)", border: "1px solid rgba(52,211,153,0.25)", borderRadius: "8px" }}>
                   <div style={{ fontSize: "10px", color: "#64748B", marginBottom: "3px", fontFamily: "Sora,sans-serif" }}>Paired with (first one auto-attached here):</div>
@@ -1819,8 +2515,10 @@ export default function Timetable() {
         <ConflictResolutionModal
           conflictDetails={conflictDetails}
           data={data}
-          facultyList={facultyList}
+          facultyList={activeFacultyList}
           isBusyElsewhere={isBusyElsewhere}
+          isRoomBusy={isRoomBusyModal}
+          defaultRoomId={selRoomId}
           DAYS={DAYS}
           PERIOD_SLOTS={PERIOD_SLOTS}
           SLOTS={SLOTS}
@@ -1834,8 +2532,10 @@ export default function Timetable() {
         <UnplacedClassesModal
           items={unplacedItems}
           data={data}
-          facultyList={facultyList}
+          facultyList={activeFacultyList}
           isBusyElsewhere={isBusyElsewhere}
+          isRoomBusy={isRoomBusyModal}
+          defaultRoomId={selRoomId}
           DAYS={DAYS}
           PERIOD_SLOTS={PERIOD_SLOTS}
           SLOTS={SLOTS}
@@ -1882,6 +2582,15 @@ export default function Timetable() {
 
       <div style={{ padding: (activeTab === "timetable" || activeTab === "faculty-view") ? "20px 16px" : "24px 32px", flex: 1 }}>
 
+        {(activeTab === "config" || activeTab === "timetable") && isAdmin && (
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16, padding: "12px 16px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 10 }}>
+            <label htmlFor="department-scope" style={{ color: "#94A3B8", fontSize: 12, fontWeight: 700 }}>Department</label>
+            <select id="department-scope" style={selectSt} value={selDepartment} onChange={e => switchDepartment(e.target.value)}>
+              {departments.map(d => <option key={d.id} value={String(d.id)}>{d.name} ({d.code})</option>)}
+            </select>
+          </div>
+        )}
+
         {conflicts.length > 0 && (
           <div style={{ background: "rgba(220,38,38,0.07)", border: "1px solid rgba(220,38,38,0.3)", borderRadius: "12px", padding: "12px 18px", marginBottom: "16px", animation: "fadeIn 0.3s ease", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
             <div style={{ fontWeight: "700", color: "#F87171", fontSize: "13px" }}>⚠ {conflicts.length} Cross-Section Conflict{conflicts.length > 1 ? "s" : ""} detected</div>
@@ -1905,6 +2614,8 @@ export default function Timetable() {
 
         {activeTab === "config" && (
           <TimetableConfig
+            isAdmin={isAdmin}
+            currentDepartmentId={currentDepartmentId}
             sections={sections}
             selCluster={selCluster}
             setSelCluster={setSelCluster}
@@ -1916,18 +2627,18 @@ export default function Timetable() {
             selSection={selSection}
             savedList={savedList}
             conflicts={conflicts}
-            rooms={rooms}
+          rooms={activeRooms}
             selRoomId={selRoomId}
             setSelRoomId={setSelRoomId}
             hdr={hdr}
             setHdr={setHdr}
             facultyOptions={facultyOptions}
-            labConfig={labConfig}
+          labConfig={activeLabConfig}
             selectedLabs={selectedLabs}
             setSelectedLabs={setSelectedLabs}
             updateLab={updateLab}
-            facultyList={facultyList}
-            subjectConfig={subjectConfig}
+          facultyList={activeFacultyList}
+          subjectConfig={activeSubjectConfig}
             allSubjectConfig={subjectConfig}
             selectedSubjects={selectedSubjects}
             setSelectedSubjects={setSelectedSubjects}
@@ -1997,10 +2708,10 @@ export default function Timetable() {
             hdr={hdr}
             selSection={selSection}
             displayRoom={displayRoom}
-            labConfig={labConfig}
+            labConfig={activeLabConfig}
             selectedLabs={selectedLabs}
-            facultyList={facultyList}
-            subjectConfig={visibleSubjectConfig.filter(sc => selectedSubjects.has(sc.subject))}
+            facultyList={activeFacultyList}
+            subjectConfig={visibleSubjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc)))}
             semesterType={semesterType}
           />
         )}
@@ -2016,6 +2727,8 @@ export default function Timetable() {
             setFilterAcademicYear={setFilterAcademicYear}
             filterDepartment={filterDepartment}
             setFilterDepartment={setFilterDepartment}
+            filterCluster={filterCluster}
+            setFilterCluster={setFilterCluster}
             filterSemester={filterSemester}
             setFilterSemester={setFilterSemester}
             showArchived={showArchived}

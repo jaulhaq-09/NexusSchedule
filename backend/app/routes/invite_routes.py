@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.database.db import SessionLocal
 from app.models.user import User
 from app.models.faculty import Faculty
+from app.models.department import Department
 from app.routes import auth_routes
 from app.routes.auth_routes import require_admin
 
@@ -145,27 +146,65 @@ def invite_user(data: InviteIn, db: Session = Depends(get_db), _a: User = Depend
     if role in ("faculty", "coordinator"):
         if not department_id or not cluster or cluster < 1:
             raise HTTPException(400, "Department and cluster are required for faculty and coordinators")
-        exists = db.execute(text("SELECT 1 FROM departments WHERE id = :i"), {"i": department_id}).first()
-        if not exists:
-            raise HTTPException(400, "Department not found")
+        department = db.query(Department).filter(
+            Department.id == department_id,
+            Department.workspace_id == _a.workspace_id,
+            Department.is_active.is_(True),
+        ).first()
+        if not department:
+            raise HTTPException(400, "Department is outside your workspace or inactive")
     else:
         department_id = None
         cluster = None
 
     if role == "coordinator":
         clash = db.query(User).filter(
+            User.workspace_id == _a.workspace_id,
             User.role == "coordinator", User.is_active == True,
             User.department_id == department_id, User.cluster == cluster,
         ).first()
         if clash:
             raise HTTPException(400, f"{clash.name} is already the coordinator for this department and cluster")
 
-    faculty_id = None  # logins are not linked to faculty records
+    faculty_id = None
+    if role == "faculty":
+        if data.faculty_id is not None:
+            faculty = db.query(Faculty).filter(
+                Faculty.id == data.faculty_id,
+                Faculty.workspace_id == _a.workspace_id,
+            ).first()
+            if not faculty:
+                raise HTTPException(400, "Faculty record is outside your workspace")
+            if faculty.department_id not in (None, department_id) or faculty.cluster not in (None, cluster):
+                raise HTTPException(400, "Faculty record belongs to another department/cluster")
+            if db.query(User.id).filter(User.workspace_id == _a.workspace_id, User.faculty_id == faculty.id).first():
+                raise HTTPException(409, "This faculty already has a login")
+            faculty_id = faculty.id
+        else:
+            from sqlalchemy import func
+            email_match = db.query(Faculty).filter(
+                Faculty.workspace_id == _a.workspace_id,
+                func.lower(func.trim(Faculty.email)) == email,
+            ).first()
+            candidate = email_match
+            if not candidate:
+                name_matches = db.query(Faculty).filter(
+                    Faculty.workspace_id == _a.workspace_id,
+                    Faculty.department_id == department_id,
+                    Faculty.cluster == cluster,
+                    func.lower(func.trim(Faculty.name)) == name.casefold(),
+                ).all()
+                if len(name_matches) == 1:
+                    candidate = name_matches[0]
+            if candidate and not db.query(User.id).filter(
+                User.workspace_id == _a.workspace_id, User.faculty_id == candidate.id
+            ).first():
+                faculty_id = candidate.id
 
     temp_pw = _temp_password()
     user = User(
         name=name, email=email, role=role, faculty_id=faculty_id,
-        department_id=department_id, cluster=cluster,
+        workspace_id=_a.workspace_id, department_id=department_id, cluster=cluster,
         is_active=True, must_change_password=True,
     )
     user.set_password(temp_pw)
@@ -188,7 +227,7 @@ def invite_user(data: InviteIn, db: Session = Depends(get_db), _a: User = Depend
 
 @router.post("/{user_id}/resend-credentials")
 def resend_credentials(user_id: int, db: Session = Depends(get_db), _a: User = Depends(require_admin)):
-    user = db.query(User).filter(User.id == user_id).first()
+    user = db.query(User).filter(User.id == user_id, User.workspace_id == _a.workspace_id).first()
     if not user:
         raise HTTPException(404, "User not found")
 

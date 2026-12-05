@@ -14,6 +14,8 @@ class LabBase(BaseModel):
     hours_per_week: int = Field(2, ge=1, le=10, description="Hours per week")
     paired_lab_name: Optional[str] = Field(None, description="lab_name of another Lab this one is paired with for batch-split scheduling")
     room_id: Optional[int] = Field(None, description="FK to Room.id — the physical room this lab is held in")
+    department_id: Optional[int] = None
+    cluster: Optional[int] = None
     # ✅ No faculty fields here anymore — faculty is no longer part of what
     # you write when creating/updating a lab. It's derived automatically.
 
@@ -27,6 +29,8 @@ class LabUpdate(BaseModel):
     hours_per_week: Optional[int] = None
     paired_lab_name: Optional[str] = None
     room_id: Optional[int] = None
+    department_id: Optional[int] = None
+    cluster: Optional[int] = None
 
 class LabResponse(LabBase):
     id: int

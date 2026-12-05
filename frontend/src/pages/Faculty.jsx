@@ -50,11 +50,17 @@ export default function Faculty() {
   injectFonts();
   useScrollToTop();
 
-  const isAdmin = localStorage.getItem("userRole") === "coordinator"; // coordinators manage their own dept+cluster data
   const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const role = me.role || localStorage.getItem("userRole");
+  const isAdmin = role === "admin";
+  const isCoordinator = role === "coordinator";
+  const canManage = isAdmin || isCoordinator;
+  const canEditFaculty = f => isAdmin || (isCoordinator && f.department_id != null && String(f.department_id) === String(me.department_id) && Number(f.cluster ?? 1) === Number(me.cluster ?? 1));
   const [stage, setStage] = useState("confirm");
   const [faculty, setFaculty] = useState([]);
   const [search, setSearch] = useState("");
+  const [filterDept, setFilterDept] = useState("");
+  const [filterCluster, setFilterCluster] = useState("");
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -100,11 +106,17 @@ export default function Faculty() {
   }, []);
 
   /* ── filtered list ── */
-  const filtered = faculty.filter(f =>
-    f.name?.toLowerCase().includes(search.toLowerCase()) ||
-    f.subjects?.toLowerCase().includes(search.toLowerCase()) ||
-    f.designation?.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = faculty.filter(f => {
+    if (isAdmin && filterDept === "shared" && f.department_id != null) return false;
+    if (isAdmin && filterDept && filterDept !== "shared" && String(f.department_id ?? "") !== String(filterDept)) return false;
+    if (isAdmin && filterCluster === "shared" && f.cluster != null) return false;
+    if (isAdmin && filterCluster && filterCluster !== "shared" && String(f.cluster ?? "") !== String(filterCluster)) return false;
+    return (
+      f.name?.toLowerCase().includes(search.toLowerCase()) ||
+      f.subjects?.toLowerCase().includes(search.toLowerCase()) ||
+      f.designation?.toLowerCase().includes(search.toLowerCase())
+    );
+  });
 
   /* ── validate form ── */
   const validate = () => {
@@ -342,7 +354,7 @@ export default function Faculty() {
           </div>
         </div>
 
-        <div style={{ display: isAdmin ? "flex" : "none", alignItems: "center", gap: "8px" }}>
+        <div style={{ display: canManage ? "flex" : "none", alignItems: "center", gap: "8px" }}>
           <button
             className="fac-btn"
             onClick={() => setShowOCR(true)}
@@ -382,7 +394,7 @@ export default function Faculty() {
         </div>
       </div>
 
-      {isAdmin && (<>
+      {canManage && (<>
         {/* ── Add Faculty Card ── */}
         <div style={{
           background: "rgba(255,255,255,0.05)",
@@ -442,7 +454,7 @@ export default function Faculty() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "14px", marginBottom: "16px" }}>
             <div>
               <label style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", display: "block", marginBottom: "6px" }}>Department</label>
-              <select className="fac-input" disabled value={form.department_id}
+              <select className="fac-input" disabled={!isAdmin} value={form.department_id}
                 onChange={e => { setForm(p => ({ ...p, department_id: e.target.value })); if (formErr.department_id) setFormErr(p => ({ ...p, department_id: "" })); }}
                 style={{ ...inputSt, borderColor: formErr.department_id ? "rgba(220,38,38,0.6)" : "rgba(255,255,255,0.1)" }}>
                 <option value="" style={{ background: "#0F172A" }}>— Select —</option>
@@ -452,7 +464,7 @@ export default function Faculty() {
             </div>
             <div>
               <label style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", display: "block", marginBottom: "6px" }}>Cluster No.</label>
-              <input className="fac-input" disabled type="number" min="1" placeholder="e.g. 1" value={form.cluster}
+              <input className="fac-input" disabled={!isAdmin} type="number" min="1" placeholder="e.g. 1" value={form.cluster}
                 onChange={e => { setForm(p => ({ ...p, cluster: e.target.value })); if (formErr.cluster) setFormErr(p => ({ ...p, cluster: "" })); }}
                 style={{ ...inputSt, borderColor: formErr.cluster ? "rgba(220,38,38,0.6)" : "rgba(255,255,255,0.1)" }} />
               {formErr.cluster && <div style={{ fontSize: "11px", color: "#F87171", marginTop: "4px" }}>{formErr.cluster}</div>}
@@ -507,18 +519,44 @@ export default function Faculty() {
             }}>{faculty.length}</span>
           </div>
 
-          {/* Search */}
-          <input
-            className="fac-input"
-            placeholder="🔍 Search by name, subject or designation…"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            style={{
-              ...inputSt,
-              width: "280px",
-              background: "rgba(255,255,255,0.04)",
-            }}
-          />
+          {/* Search + Admin Scope Filters */}
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+            {isAdmin && (
+              <>
+                <select
+                  value={filterDept}
+                  onChange={e => setFilterDept(e.target.value)}
+                  style={{ ...inputSt, width: "auto", minWidth: "145px", background: "rgba(255,255,255,0.04)" }}
+                >
+                  <option value="" style={{ background: "#0F172A" }}>All Departments</option>
+                  <option value="shared" style={{ background: "#0F172A" }}>Common / Shared</option>
+                  {departments.map(d => <option key={d.id} value={String(d.id)} style={{ background: "#0F172A" }}>{d.code} — {d.name}</option>)}
+                </select>
+                <select
+                  value={filterCluster}
+                  onChange={e => setFilterCluster(e.target.value)}
+                  style={{ ...inputSt, width: "auto", minWidth: "120px", background: "rgba(255,255,255,0.04)" }}
+                >
+                  <option value="" style={{ background: "#0F172A" }}>All Clusters</option>
+                  <option value="shared" style={{ background: "#0F172A" }}>Shared (All)</option>
+                  {[...new Set(faculty.map(f => f.cluster).filter(c => c != null))].sort((a, b) => a - b).map(c => (
+                    <option key={c} value={String(c)} style={{ background: "#0F172A" }}>Cluster {c}</option>
+                  ))}
+                </select>
+              </>
+            )}
+            <input
+              className="fac-input"
+              placeholder="🔍 Search by name, subject or designation…"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              style={{
+                ...inputSt,
+                width: "260px",
+                background: "rgba(255,255,255,0.04)",
+              }}
+            />
+          </div>
         </div>
 
         {/* Table */}
@@ -564,8 +602,10 @@ export default function Faculty() {
                     {["name", "designation", "subjects", "workload", "labs"].map(field => (
                       <td key={field} style={{ padding: "10px 14px" }}
                         onClick={() => {
-                          if (isAdmin) setEditingCell({ id: f.id, field });
-                          setEditValue(String(f[field] || ""));
+                          if (canEditFaculty(f)) {
+                            setEditingCell({ id: f.id, field });
+                            setEditValue(String(f[field] || ""));
+                          }
                         }}>
                         {editingCell?.id === f.id && editingCell?.field === field ? (
                           <input
@@ -620,7 +660,7 @@ export default function Faculty() {
 
                     {/* Department */}
                     <td style={{ padding: "10px 14px" }}>
-                      <select disabled value={f.department_id ?? ""}
+                      <select disabled={!isAdmin} value={f.department_id ?? ""}
                         onChange={e => patchFaculty(f.id, { department_id: Number(e.target.value) })}
                         style={{ ...inputSt, width: "90px", padding: "5px 8px" }}>
                         <option value="" disabled style={{ background: "#0F172A" }}>—</option>
@@ -630,7 +670,7 @@ export default function Faculty() {
 
                     {/* Cluster */}
                     <td style={{ padding: "10px 14px" }}>
-                      <input disabled type="number" min="1" key={`${f.id}-${f.cluster}`} defaultValue={f.cluster ?? ""}
+                      <input disabled={!isAdmin} type="number" min="1" key={`${f.id}-${f.cluster}`} defaultValue={f.cluster ?? ""}
                         onBlur={e => { const v = Number(e.target.value); if (v >= 1 && v !== f.cluster) patchFaculty(f.id, { cluster: v }); }}
                         style={{ ...inputSt, width: "70px", padding: "5px 8px" }} />
                     </td>
@@ -641,7 +681,7 @@ export default function Faculty() {
                         className="fac-btn"
                         onClick={() => setDeleteModal({ id: f.id, name: f.name })}
                         style={{
-                          display: isAdmin ? "inline-block" : "none",
+                          display: canEditFaculty(f) ? "inline-block" : "none",
                           padding: "6px 14px",
                           background: "rgba(220,38,38,0.12)",
                           color: "#F87171",

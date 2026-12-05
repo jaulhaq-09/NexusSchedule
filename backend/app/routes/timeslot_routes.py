@@ -20,6 +20,7 @@ def get_db():
 @router.post("/timeslots")
 def create_timeslot(data: TimeslotCreate, db: Session = Depends(get_db), _a: User = Depends(require_admin)):
     slot = TimeSlot(
+        workspace_id = _a.workspace_id,
         day        = data.day,
         start_time = data.start_time,
         end_time   = data.end_time,
@@ -33,12 +34,12 @@ def create_timeslot(data: TimeslotCreate, db: Session = Depends(get_db), _a: Use
 
 @router.get("/timeslots")
 def get_timeslots(db: Session = Depends(get_db), _u: User = Depends(get_current_user)):
-    return db.query(TimeSlot).order_by(TimeSlot.day, TimeSlot.start_time).all()
+    return db.query(TimeSlot).filter(TimeSlot.workspace_id == _u.workspace_id).order_by(TimeSlot.day, TimeSlot.start_time).all()
 
 
 @router.put("/timeslots/{id}")
 def update_timeslot(id: int, data: TimeslotCreate, db: Session = Depends(get_db), _a: User = Depends(require_admin)):
-    slot = db.query(TimeSlot).filter(TimeSlot.id == id).first()
+    slot = db.query(TimeSlot).filter(TimeSlot.id == id, TimeSlot.workspace_id == _a.workspace_id).first()
     if not slot:
         raise HTTPException(status_code=404, detail="Timeslot not found")
     slot.day        = data.day
@@ -52,7 +53,7 @@ def update_timeslot(id: int, data: TimeslotCreate, db: Session = Depends(get_db)
 
 @router.delete("/timeslots/{id}")
 def delete_timeslot(id: int, db: Session = Depends(get_db), _a: User = Depends(require_admin)):
-    slot = db.query(TimeSlot).filter(TimeSlot.id == id).first()
+    slot = db.query(TimeSlot).filter(TimeSlot.id == id, TimeSlot.workspace_id == _a.workspace_id).first()
     if not slot:
         raise HTTPException(status_code=404, detail="Timeslot not found")
     db.delete(slot)
@@ -76,11 +77,11 @@ def seed_default_timeslots(db: Session = Depends(get_db), _a: User = Depends(req
         ("15:15", "16:10", "PERIOD"),
     ]
     # Clear existing
-    db.query(TimeSlot).delete()
+    db.query(TimeSlot).filter(TimeSlot.workspace_id == _a.workspace_id).delete(synchronize_session=False)
     count = 0
     for day in DAYS:
         for start, end, stype in SLOTS:
-            db.add(TimeSlot(day=day, start_time=start, end_time=end, slot_type=stype))
+            db.add(TimeSlot(workspace_id=_a.workspace_id, day=day, start_time=start, end_time=end, slot_type=stype))
             count += 1
     db.commit()
     return {"message": f"Seeded {count} timeslots"}

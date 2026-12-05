@@ -22,18 +22,24 @@ const PALETTE = [
 // a plain in-memory ref, so a faculty who was assigned-then-removed stays
 // pickable in that lab's dropdown across a full page refresh, not just
 // within one mounted session.
-const LAB_CANDIDATE_CACHE_KEY = "schedulo_lab_candidate_cache";
-const loadLabCandidateCache = () => {
+const labCandidateCacheKey = section => {
+  let user = {};
+  try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch {}
+  return `schedulo_lab_candidate_cache:${user.workspace_id ?? "legacy"}:${user.id ?? user.email ?? "anonymous"}:${section?.department_id ?? "shared"}`;
+};
+const labSelectionKey = lab => String(lab?.id ?? `legacy:${lab?.department_id ?? "shared"}:${lab?.name}`);
+const subjectSelectionKey = subject => String(subject?.id ?? `legacy:${subject?.department_id ?? "shared"}:${subject?.code ?? subject?.subject}`);
+const loadLabCandidateCache = key => {
   try {
-    const raw = localStorage.getItem(LAB_CANDIDATE_CACHE_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
   }
 };
-const saveLabCandidateCache = (cache) => {
+const saveLabCandidateCache = (key, cache) => {
   try {
-    localStorage.setItem(LAB_CANDIDATE_CACHE_KEY, JSON.stringify(cache));
+    localStorage.setItem(key, JSON.stringify(cache));
   } catch {}
 };
 
@@ -118,6 +124,7 @@ const LabFacultyAdd = ({ lab, candidates, assignedIds, labFacultySaving, toggleL
 };
 
 export default function TimetableConfig({
+  isAdmin = true, currentDepartmentId = "",
   sections, selCluster, setSelCluster, selSemester, setSelSemester,
   filteredSections, selSectionId, setSelSectionId, selSection, savedList, conflicts,
   rooms, selRoomId, setSelRoomId, hdr, setHdr, facultyOptions,
@@ -177,11 +184,15 @@ export default function TimetableConfig({
       await API.put(`/labs/${labA.id}`, {
         lab_name: labA.name, lab_code: labA.code || null,
         batch: labA.batch || "A", hours_per_week: labA.hoursPerWeek || labA.hours_per_week || 2,
+        room_id: labA.roomId ?? labA.room_id ?? null,
+        department_id: labA.department_id ?? null,
         paired_lab_name: newAStr,
       });
       await API.put(`/labs/${labB.id}`, {
         lab_name: labB.name, lab_code: labB.code || null,
         batch: labB.batch || "B", hours_per_week: labB.hoursPerWeek || labB.hours_per_week || 2,
+        room_id: labB.roomId ?? labB.room_id ?? null,
+        department_id: labB.department_id ?? null,
         paired_lab_name: newBStr,
       });
       setSelectedPairs(prev => new Set(prev).add([labA.name, labB.name].sort().join("|")));
@@ -213,12 +224,16 @@ export default function TimetableConfig({
       await API.put(`/labs/${labA.id}`, {
         lab_name: labA.name, lab_code: labA.code || null,
         batch: labA.batch || null, hours_per_week: labA.hoursPerWeek || labA.hours_per_week || 2,
+        room_id: labA.roomId ?? labA.room_id ?? null,
+        department_id: labA.department_id ?? null,
         paired_lab_name: newAStr,
       });
       if (labB) {
         await API.put(`/labs/${labB.id}`, {
           lab_name: labB.name, lab_code: labB.code || null,
           batch: labB.batch || null, hours_per_week: labB.hoursPerWeek || labB.hours_per_week || 2,
+          room_id: labB.roomId ?? labB.room_id ?? null,
+          department_id: labB.department_id ?? null,
           paired_lab_name: newBStr,
         });
       }
@@ -235,9 +250,14 @@ export default function TimetableConfig({
   // after being removed. Only ever grows, never shrinks.
   const labCandidateIdsRef = React.useRef(
     Object.fromEntries(
-      Object.entries(loadLabCandidateCache()).map(([labId, facIds]) => [labId, new Set(facIds)])
+      Object.entries(loadLabCandidateCache(labCandidateCacheKey(selSection))).map(([labId, facIds]) => [labId, new Set(facIds)])
     )
   );
+  React.useEffect(() => {
+    labCandidateIdsRef.current = Object.fromEntries(
+      Object.entries(loadLabCandidateCache(labCandidateCacheKey(selSection))).map(([labId, facIds]) => [labId, new Set(facIds)])
+    );
+  }, [selSection?.department_id]);
 
   // ✅ Writes room_id the same way applyPairing/unpair already write
   // other lab fields, then re-pulls /labs/ so roomName (resolved
@@ -309,7 +329,7 @@ export default function TimetableConfig({
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
           <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1.2px", fontFamily: "'Sora',sans-serif" }}>📍 Select Target Section</div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            {sections.length === 0 && <span style={{ fontSize: "10px", color: "#F87171", fontFamily: "'Sora',sans-serif" }}>No sections yet</span>}
+            {sections.filter(s => !currentDepartmentId || String(s.department_id) === String(currentDepartmentId)).length === 0 && <span style={{ fontSize: "10px", color: "#F87171", fontFamily: "'Sora',sans-serif" }}>No sections yet</span>}
             <div style={{ display: "flex", gap: "4px" }}>
               {[
                 { key: "odd", label: "Odd" },
@@ -333,10 +353,10 @@ export default function TimetableConfig({
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "12px" }}>
           <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "12px", padding: "14px 16px" }}>
             <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px", fontFamily: "'Sora',sans-serif" }}>🔢 Cluster No.</div>
-            <input type="number" min="1" value={selCluster} onChange={e => setSelCluster(Math.max(1, Number(e.target.value) || 1))} style={{ ...selectSt, width: "100%" }} placeholder="e.g. 1" />
+            <input type="number" min="1" disabled={!isAdmin} value={selCluster} onChange={e => setSelCluster(Math.max(1, Number(e.target.value) || 1))} style={{ ...selectSt, width: "100%", opacity: isAdmin ? 1 : 0.7, cursor: isAdmin ? "text" : "not-allowed" }} placeholder="e.g. 1" />
             <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "8px" }}>
-              {[...new Set(sections.map(s => s.cluster ?? 1))].sort((a, b) => a - b).map(n => (
-                <button key={n} onClick={() => setSelCluster(n)} style={{ padding: "2px 9px", fontSize: "9px", fontFamily: "'JetBrains Mono',monospace", borderRadius: "10px", border: "none", cursor: "pointer", fontWeight: "700", background: selCluster === n ? "rgba(234,179,8,0.25)" : "rgba(255,255,255,0.06)", color: selCluster === n ? "#EAB308" : "#475569", transition: "all 0.15s" }}>C{n}</button>
+              {[...new Set(sections.filter(s => !currentDepartmentId || String(s.department_id) === String(currentDepartmentId)).map(s => s.cluster ?? 1))].sort((a, b) => a - b).map(n => (
+                <button key={n} disabled={!isAdmin} onClick={() => setSelCluster(n)} style={{ padding: "2px 9px", fontSize: "9px", fontFamily: "'JetBrains Mono',monospace", borderRadius: "10px", border: "none", cursor: isAdmin ? "pointer" : "not-allowed", opacity: isAdmin ? 1 : 0.7, fontWeight: "700", background: selCluster === n ? "rgba(234,179,8,0.25)" : "rgba(255,255,255,0.06)", color: selCluster === n ? "#EAB308" : "#475569", transition: "all 0.15s" }}>C{n}</button>
               ))}
             </div>
           </div>
@@ -357,9 +377,9 @@ export default function TimetableConfig({
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 <select style={selectSt} value={selSectionId} onChange={e => setSelSectionId(e.target.value)}>
-                  {filteredSections.map(s => <option key={s.id} value={String(s.id)}>{s.section_name}</option>)}
+                  {filteredSections.map(s => <option key={s.id} value={String(s.id)}>{s.department_code ? `${s.department_code} · ` : ""}{s.section_name}</option>)}
                 </select>
-                {(() => { const done = filteredSections.filter(s => savedList.some(tt => String(tt.section_id) === String(s.id))).length; return <div style={{ display: "flex", alignItems: "center", gap: "8px" }}><div style={{ flex: 1, height: "4px", borderRadius: "2px", background: "rgba(255,255,255,0.06)", overflow: "hidden" }}><div style={{ height: "100%", width: `${filteredSections.length ? (done / filteredSections.length) * 100 : 0}%`, background: "#10B981", borderRadius: "2px", transition: "width 0.3s" }} /></div><span style={{ fontSize: "9px", color: "#475569", fontFamily: "'JetBrains Mono',monospace", whiteSpace: "nowrap" }}>{done}/{filteredSections.length} generated</span></div>; })()}
+                {(() => { const done = filteredSections.filter(s => savedList.some(tt => !tt.is_archived && String(tt.section_id) === String(s.id))).length; return <div style={{ display: "flex", alignItems: "center", gap: "8px" }}><div style={{ flex: 1, height: "4px", borderRadius: "2px", background: "rgba(255,255,255,0.06)", overflow: "hidden" }}><div style={{ height: "100%", width: `${filteredSections.length ? (done / filteredSections.length) * 100 : 0}%`, background: "#10B981", borderRadius: "2px", transition: "width 0.3s" }} /></div><span style={{ fontSize: "9px", color: "#475569", fontFamily: "'JetBrains Mono',monospace", whiteSpace: "nowrap" }}>{done}/{filteredSections.length} generated</span></div>; })()}
               </div>
             )}
           </div>
@@ -412,15 +432,15 @@ export default function TimetableConfig({
               <div style={{ fontSize: "11px", color: "#64748B", fontFamily: "'Sora',sans-serif" }}>Lab sessions span 2 consecutive slots. Assign faculty for each lab below.</div>
             </div>
             <div style={{ display: "flex", gap: "8px" }}>
-              <button onClick={() => setSelectedLabs(new Set(labConfig.map(l => l.name)))} style={{ fontSize: "10px", padding: "4px 10px", background: "rgba(234,179,8,0.15)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", borderRadius: "4px", cursor: "pointer", fontWeight: "600" }}>Select All</button>
+              <button onClick={() => setSelectedLabs(new Set(labConfig.map(labSelectionKey)))} style={{ fontSize: "10px", padding: "4px 10px", background: "rgba(234,179,8,0.15)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", borderRadius: "4px", cursor: "pointer", fontWeight: "600" }}>Select All</button>
               <button onClick={() => setSelectedLabs(new Set())} style={{ fontSize: "10px", padding: "4px 10px", background: "rgba(220,38,38,0.1)", border: "1px solid rgba(220,38,38,0.3)", color: "#F87171", borderRadius: "4px", cursor: "pointer", fontWeight: "600" }}>Clear All</button>
             </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
             {labConfig.map(lab => (
-              <label key={lab.id} style={{ display: "flex", alignItems: "center", gap: "4px", padding: "6px 10px", background: selectedLabs.has(lab.name) ? "rgba(234,179,8,0.15)" : "rgba(255,255,255,0.03)", border: `1px solid ${selectedLabs.has(lab.name) ? "rgba(234,179,8,0.4)" : "rgba(255,255,255,0.1)"}`, borderRadius: "6px", cursor: "pointer", fontSize: "11px", fontFamily: "'JetBrains Mono',monospace", transition: "all 0.2s" }}>
-                <input type="checkbox" checked={selectedLabs.has(lab.name)} onChange={e => { const s = new Set(selectedLabs); if (e.target.checked) s.add(lab.name); else s.delete(lab.name); setSelectedLabs(s); }} style={{ cursor: "pointer", accentColor: "#EAB308" }} />
-                <span style={{ color: selectedLabs.has(lab.name) ? "#EAB308" : "#64748B", fontWeight: selectedLabs.has(lab.name) ? "600" : "400" }}>{lab.name}</span>
+              <label key={labSelectionKey(lab)} style={{ display: "flex", alignItems: "center", gap: "4px", padding: "6px 10px", background: selectedLabs.has(labSelectionKey(lab)) ? "rgba(234,179,8,0.15)" : "rgba(255,255,255,0.03)", border: `1px solid ${selectedLabs.has(labSelectionKey(lab)) ? "rgba(234,179,8,0.4)" : "rgba(255,255,255,0.1)"}`, borderRadius: "6px", cursor: "pointer", fontSize: "11px", fontFamily: "'JetBrains Mono',monospace", transition: "all 0.2s" }}>
+                <input type="checkbox" checked={selectedLabs.has(labSelectionKey(lab))} onChange={e => { const s = new Set(selectedLabs); if (e.target.checked) s.add(labSelectionKey(lab)); else s.delete(labSelectionKey(lab)); setSelectedLabs(s); }} style={{ cursor: "pointer", accentColor: "#EAB308" }} />
+                <span style={{ color: selectedLabs.has(labSelectionKey(lab)) ? "#EAB308" : "#64748B", fontWeight: selectedLabs.has(labSelectionKey(lab)) ? "600" : "400" }}>{lab.name}</span>
               </label>
             ))}
           </div>
@@ -592,7 +612,7 @@ export default function TimetableConfig({
                 // & Faculty Mapping) whenever its checkbox happened to be
                 // unticked. A lab with any partner now always counts as
                 // visible, regardless of selectedLabs.
-                const visibleLabList = labConfig.filter(l => selectedLabs.has(l.name) || parsePartners(l.pairedLabName).length > 0);
+                const visibleLabList = labConfig.filter(l => selectedLabs.has(labSelectionKey(l)) || parsePartners(l.pairedLabName).length > 0);
 
                 // ✅ Group each pair's two rows next to each other (instead
                 // of wherever they happen to fall in labConfig order) and
@@ -720,9 +740,10 @@ export default function TimetableConfig({
                           labsMatchedIds.forEach(id => stickySet.add(id));
                           ids.forEach(id => stickySet.add(id));
                           if (stickySet.size !== sizeBefore) {
-                            const cache = loadLabCandidateCache();
+                            const cacheKey = labCandidateCacheKey(selSection);
+                            const cache = loadLabCandidateCache(cacheKey);
                             cache[lab.id] = Array.from(stickySet);
-                            saveLabCandidateCache(cache);
+                            saveLabCandidateCache(cacheKey, cache);
                           }
 
                           const candidates = facultyList.filter(f => stickySet.has(String(f.id || f._id)));
@@ -747,15 +768,15 @@ export default function TimetableConfig({
               <div style={{ fontSize: "11px", color: "#64748B", marginTop: "3px" }}>Assign theory faculty to each subject.</div>
             </div>
             <div style={{ display: "flex", gap: "8px" }}>
-              <button onClick={() => setSelectedSubjects(new Set(subjectConfig.map(s => s.subject)))} style={{ fontSize: "10px", padding: "4px 10px", background: "rgba(234,179,8,0.15)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", borderRadius: "4px", cursor: "pointer", fontWeight: "600" }}>Select All</button>
+              <button onClick={() => setSelectedSubjects(new Set(subjectConfig.map(subjectSelectionKey)))} style={{ fontSize: "10px", padding: "4px 10px", background: "rgba(234,179,8,0.15)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", borderRadius: "4px", cursor: "pointer", fontWeight: "600" }}>Select All</button>
               <button onClick={() => setSelectedSubjects(new Set())} style={{ fontSize: "10px", padding: "4px 10px", background: "rgba(220,38,38,0.1)", border: "1px solid rgba(220,38,38,0.3)", color: "#F87171", borderRadius: "4px", cursor: "pointer", fontWeight: "600" }}>Clear All</button>
             </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
             {subjectConfig.map(sc => (
-              <label key={sc.subject} style={{ display: "flex", alignItems: "center", gap: "4px", padding: "6px 10px", background: selectedSubjects.has(sc.subject) ? "rgba(234,179,8,0.15)" : "rgba(255,255,255,0.03)", border: `1px solid ${selectedSubjects.has(sc.subject) ? "rgba(234,179,8,0.4)" : "rgba(255,255,255,0.1)"}`, borderRadius: "6px", cursor: "pointer", fontSize: "11px", fontFamily: "'JetBrains Mono',monospace", transition: "all 0.2s" }}>
-                <input type="checkbox" checked={selectedSubjects.has(sc.subject)} onChange={e => { const s = new Set(selectedSubjects); if (e.target.checked) s.add(sc.subject); else s.delete(sc.subject); setSelectedSubjects(s); }} style={{ cursor: "pointer", accentColor: "#EAB308" }} />
-                <span style={{ color: selectedSubjects.has(sc.subject) ? "#EAB308" : "#64748B", fontWeight: selectedSubjects.has(sc.subject) ? "600" : "400" }}>
+              <label key={subjectSelectionKey(sc)} style={{ display: "flex", alignItems: "center", gap: "4px", padding: "6px 10px", background: selectedSubjects.has(subjectSelectionKey(sc)) ? "rgba(234,179,8,0.15)" : "rgba(255,255,255,0.03)", border: `1px solid ${selectedSubjects.has(subjectSelectionKey(sc)) ? "rgba(234,179,8,0.4)" : "rgba(255,255,255,0.1)"}`, borderRadius: "6px", cursor: "pointer", fontSize: "11px", fontFamily: "'JetBrains Mono',monospace", transition: "all 0.2s" }}>
+                <input type="checkbox" checked={selectedSubjects.has(subjectSelectionKey(sc))} onChange={e => { const s = new Set(selectedSubjects); if (e.target.checked) s.add(subjectSelectionKey(sc)); else s.delete(subjectSelectionKey(sc)); setSelectedSubjects(s); }} style={{ cursor: "pointer", accentColor: "#EAB308" }} />
+                <span style={{ color: selectedSubjects.has(subjectSelectionKey(sc)) ? "#EAB308" : "#64748B", fontWeight: selectedSubjects.has(subjectSelectionKey(sc)) ? "600" : "400" }}>
                   {sc.subject}
                   {sc.isCore && <span style={{ marginLeft: 4, color: "#EAB308" }}>⭐</span>}
                 </span>
@@ -767,13 +788,13 @@ export default function TimetableConfig({
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
             <thead><tr style={{ background: "rgba(255,255,255,0.03)" }}>{["Subject", "Code", "Hours/Wk", "Doubles/Wk", "Theory Faculty", "Core Subject"].map(h => <th key={h} style={{ padding: "10px 14px", textAlign: "left", color: "#64748B", fontWeight: "700", fontSize: "10px", textTransform: "uppercase", letterSpacing: "1.2px", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>{h}</th>)}</tr></thead>
             <tbody>
-              {subjectConfig.filter(sc => selectedSubjects.has(sc.subject)).length === 0 ? (
+              {subjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc))).length === 0 ? (
                 <tr><td colSpan={6} style={{ padding: "36px", textAlign: "center", color: "#64748B" }}><div style={{ fontFamily: "'Sora',sans-serif" }}>No subjects yet</div><div style={{ fontSize: "11px", marginTop: "4px", fontFamily: "'JetBrains Mono',monospace" }}>Add subjects from the Subjects page</div></td></tr>
-              ) : subjectConfig.filter(sc => selectedSubjects.has(sc.subject)).map((sc, displayIdx) => {
-                const idx = (allSubjectConfig || subjectConfig).findIndex(s => s.subject === sc.subject);
+              ) : subjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc))).map((sc, displayIdx) => {
+                const idx = (allSubjectConfig || subjectConfig).findIndex(s => subjectSelectionKey(s) === subjectSelectionKey(sc));
                 const col = PALETTE[displayIdx % PALETTE.length];
                 return (
-                  <tr key={sc.subject} style={{ borderBottom: "1px solid rgba(255,255,255,0.04)", background: sc.isFixed ? "rgba(234,179,8,0.04)" : "transparent" }}>
+                  <tr key={subjectSelectionKey(sc)} style={{ borderBottom: "1px solid rgba(255,255,255,0.04)", background: sc.isFixed ? "rgba(234,179,8,0.04)" : "transparent" }}>
                     <td style={{ padding: "10px 14px" }}><div style={{ display: "flex", alignItems: "center", gap: "8px" }}><div style={{ width: "8px", height: "8px", borderRadius: "50%", background: col, flexShrink: 0 }} /><span style={{ fontWeight: "600", color: "#F0EDE8", fontFamily: "Sora,sans-serif", fontSize: "13px" }}>{sc.subject}</span>{sc.isFixed && <span style={{ fontSize: "9px", background: "rgba(234,179,8,0.2)", color: "#EAB308", padding: "2px 6px", borderRadius: "4px", fontWeight: "700" }}>FIXED</span>}</div></td>
                     <td style={{ padding: "10px 14px", color: "#64748B", fontFamily: "'JetBrains Mono',monospace", fontSize: "12px" }}>{sc.code}</td>
                     <td style={{ padding: "10px 14px" }}>
@@ -880,12 +901,12 @@ export default function TimetableConfig({
         </div>
         <div style={{ padding: "12px 14px" }}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "16px" }}>
-            {subjectConfig.filter(sc => selectedSubjects.has(sc.subject)).map((sc, idx) => (
-              <div key={sc.subject} draggable onDragStart={e => { e.dataTransfer.effectAllowed = "copy"; setDragItem({ subject: sc.subject, isLab: false }); }} onDragEnd={() => setDragItem(null)} style={{ padding: "6px 14px", borderRadius: "20px", cursor: "grab", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.12)", color: "#94A3B8", fontSize: "12px", fontWeight: "600", fontFamily: "Sora,sans-serif", userSelect: "none", display: "flex", alignItems: "center", gap: "6px" }}>
+            {subjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc))).map((sc, idx) => (
+              <div key={subjectSelectionKey(sc)} draggable onDragStart={e => { e.dataTransfer.effectAllowed = "copy"; setDragItem({ subject: sc.subject, isLab: false }); }} onDragEnd={() => setDragItem(null)} style={{ padding: "6px 14px", borderRadius: "20px", cursor: "grab", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.12)", color: "#94A3B8", fontSize: "12px", fontWeight: "600", fontFamily: "Sora,sans-serif", userSelect: "none", display: "flex", alignItems: "center", gap: "6px" }}>
                 <div style={{ width: "6px", height: "6px", borderRadius: "50%", background: PALETTE[idx % PALETTE.length], flexShrink: 0 }} />{sc.subject}
               </div>
             ))}
-            {labConfig.filter(l => selectedLabs.has(l.name)).map(lab => (
+            {labConfig.filter(l => selectedLabs.has(labSelectionKey(l))).map(lab => (
               <div key={lab.id} draggable onDragStart={e => { e.dataTransfer.effectAllowed = "copy"; setDragItem({ subject: lab.name, isLab: true }); }} onDragEnd={() => setDragItem(null)} style={{ padding: "6px 14px", borderRadius: "20px", cursor: "grab", background: "rgba(234,179,8,0.15)", border: "1px solid rgba(234,179,8,0.35)", color: "#EAB308", fontSize: "12px", fontWeight: "700", fontFamily: "Sora,sans-serif", userSelect: "none", display: "flex", alignItems: "center", gap: "6px" }}>
                 <div style={{ width: "6px", height: "6px", borderRadius: "3px", background: "#EAB308", flexShrink: 0 }} />{lab.name}<span style={{ fontSize: "8px", background: "rgba(234,179,8,0.2)", padding: "1px 5px", borderRadius: "3px" }}>LAB</span>
               </div>
@@ -964,7 +985,7 @@ export default function TimetableConfig({
                         if (np) taken.add(pd + "|" + np.time);
                         return;
                       }
-                      const wanted = parseInt((allSubjectConfig || subjectConfig || []).find(sc => sc.subject === p.subject)?.doublePerWeek) || 0;
+                      const wanted = parseInt((subjectConfig || allSubjectConfig || []).find(sc => sc.subject === p.subject)?.doublePerWeek) || 0;
                       const next = SLOTS[psi + 1];
                       if ((cnt[p.subject] || 0) < wanted && next && next.type === "period") {
                         const nk = pd + "|" + next.time;

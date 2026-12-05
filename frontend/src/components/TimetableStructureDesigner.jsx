@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
+  API_BASE_URL,
   getInstitutionConfig,
   updateInstitutionConfig,
   applyStructure,
@@ -69,7 +70,8 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
       setInstitutionAddress(response.data.institution_address || '');
       setDepartmentName(response.data.department_name || '');
       if (response.data.logo_url) {
-        setLogoPreview(`http://localhost:8000${response.data.logo_url}`);
+        const url = response.data.logo_url;
+        setLogoPreview(url.startsWith('http') ? url : `${API_BASE_URL}${url}`);
       }
     } catch (error) {
       console.error('Error loading config:', error);
@@ -158,25 +160,14 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
       const formData = new FormData();
       formData.append('file', file);
 
-      const response = await fetch('http://localhost:8000/institution-config/upload-logo', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`
-        },
-        body: formData
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setMessage('✓ Logo uploaded successfully!');
-        setLogoPreview(`http://localhost:8000${data.logo_url}`);
-      } else {
-        const errData = await response.json().catch(() => ({}));
-        setMessage(`❌ ${errData.detail || 'Failed to upload logo (Admin access required)'}`);
-      }
+      const response = await uploadLogo(formData);
+      const data = response.data;
+      setMessage('✓ Logo uploaded successfully!');
+      setLogoPreview(data.logo_url?.startsWith('http') ? data.logo_url : `${API_BASE_URL}${data.logo_url}`);
     } catch (error) {
       console.error('Logo upload error:', error);
-      setMessage('❌ Error uploading logo');
+      const detail = error.response?.data?.detail;
+      setMessage(`❌ ${detail || 'Error uploading logo (Admin access required)'}`);
     } finally {
       setUploadingLogo(false);
     }

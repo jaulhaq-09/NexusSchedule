@@ -11,6 +11,7 @@
  */
 
 import { useState, useRef, useCallback } from "react";
+import { API_BASE_URL } from "../services/api";
 
 const FONTS = `@import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');`;
 
@@ -58,7 +59,7 @@ export default function TimetableUpload({ onLoad, onClose, onCourseList }) {
 
       let response;
       try {
-        response = await fetch("http://127.0.0.1:8000/ocr/upload-generate", {
+        response = await fetch(`${API_BASE_URL}/ocr/upload-generate`, {
           method:  "POST",
           headers: headers,
           body:    fd,

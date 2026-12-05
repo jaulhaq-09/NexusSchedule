@@ -7,14 +7,19 @@ import shutil
 import os
 from pathlib import Path
 from sqlalchemy.orm import Session
+from sqlalchemy import or_
+import json
 
 from app.database.db import get_db
 from app.database.deps import get_active_workspace
 from app.models.workspace import Workspace
 from app.models.user import User
-from app.routes.auth_routes import require_admin, require_editor
+from app.routes.auth_routes import require_admin
 from app.models.institution_config import InstitutionConfig
 from app.models.timeslot import TimeSlot
+from app.models.saved_timetable import SavedTimetable
+from app.models.additional_class import AdditionalClass
+from app.services.schedule_validation_service import _clock_minutes, _interval, lock_workspace_schedule
 from app.schemas.institution_config_schema import (
     InstitutionConfigCreate,
     InstitutionConfigUpdate,
@@ -23,6 +28,108 @@ from app.schemas.institution_config_schema import (
 )
 
 router = APIRouter(tags=["Institution Configuration"])
+
+
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def _validate_slot_template(slots):
+    errors = []
+    if not isinstance(slots, list) or not slots:
+        return ["At least one slot is required"], []
+    normalized = []
+    labels = set()
+    previous_end = None
+    period_count = 0
+    for index, source in enumerate(slots, start=1):
+        if not isinstance(source, dict):
+            errors.append(f"Slot {index}: expected an object")
+            continue
+        label = str(source.get("label") or "").strip()
+        kind = str(source.get("slot_type") or "").strip().upper()
+        start_text = str(source.get("start_time") or "").strip()
+        end_text = str(source.get("end_time") or "").strip()
+        if not label:
+            errors.append(f"Slot {index}: label is required")
+        elif label.casefold() in labels:
+            errors.append(f"Slot {index}: slot labels must be unique")
+        labels.add(label.casefold())
+        if kind not in ("PERIOD", "BREAK", "LUNCH"):
+            errors.append(f"Slot {index}: slot_type must be PERIOD, BREAK, or LUNCH")
+        elif kind == "PERIOD":
+            period_count += 1
+        try:
+            start = _clock_minutes(start_text)
+            end = _clock_minutes(end_text)
+            if end <= start:
+                errors.append(f"Slot {index}: end_time must be after start_time")
+            if previous_end is not None and start < previous_end:
+                errors.append(f"Slot {index}: overlaps the previous slot")
+            previous_end = end
+        except ValueError:
+            errors.append(f"Slot {index}: enter valid start_time and end_time values")
+        normalized.append({
+            **source,
+            "label": label,
+            "slot_type": kind,
+            "start_time": start_text,
+            "end_time": end_text,
+        })
+    if period_count == 0:
+        errors.append("At least one PERIOD slot is required")
+    return errors, normalized
+
+
+def _normalized_working_days(days):
+    if not isinstance(days, list) or not days:
+        raise HTTPException(422, "At least one working day is required")
+    by_key = {day.casefold(): day for day in _WEEKDAYS}
+    normalized = []
+    for value in days:
+        key = str(value or "").strip().casefold()
+        if key not in by_key:
+            raise HTTPException(422, f"Invalid working day: {value}")
+        day = by_key[key]
+        if day in normalized:
+            raise HTTPException(422, f"Duplicate working day: {day}")
+        normalized.append(day)
+    return normalized
+
+
+def _assert_active_schedules_fit_template(db: Session, workspace_id: int) -> None:
+    failures = []
+    saved = db.query(SavedTimetable).filter(
+        SavedTimetable.workspace_id == workspace_id,
+        SavedTimetable.is_archived.isnot(True),
+        or_(SavedTimetable.type == "section", SavedTimetable.type.is_(None)),
+        SavedTimetable.section_id.isnot(None),
+    ).all()
+    for row in saved:
+        try:
+            entries = json.loads(row.timetable_data) if isinstance(row.timetable_data, str) else row.timetable_data
+            if not isinstance(entries, list):
+                raise ValueError("timetable data is not a list")
+            for entry in entries:
+                _interval(db, workspace_id, entry.get("day"), entry.get("time"), entry.get("span", 1))
+        except Exception as exc:
+            failures.append(f"saved timetable {row.id}: {exc}")
+    additional = db.query(AdditionalClass).filter(
+        AdditionalClass.workspace_id == workspace_id,
+        or_(AdditionalClass.status.is_(None), AdditionalClass.status.notin_(("cancelled", "completed"))),
+    ).all()
+    for row in additional:
+        try:
+            _interval(db, workspace_id, row.day, row.time, row.duration_slots or 1)
+        except Exception as exc:
+            failures.append(f"additional class {row.id}: {exc}")
+    if failures:
+        raise HTTPException(
+            409,
+            detail={
+                "message": "The new timetable structure would invalidate active schedules. Adjust those schedules first.",
+                "conflicts": failures[:10],
+            },
+        )
 
 
 def get_or_create_config(db: Session, workspace_id: int) -> InstitutionConfig:
@@ -86,14 +193,22 @@ def update_config(
     config_data: InstitutionConfigUpdate,
     db: Session = Depends(get_db),
     workspace: Workspace = Depends(get_active_workspace),
-    _a: User = Depends(require_editor)
+    _a: User = Depends(require_admin)
 ):
     """Update timetable structure configuration"""
+    days = _normalized_working_days(config_data.working_days)
+    errors, slots = _validate_slot_template(config_data.slot_template)
+    if errors:
+        raise HTTPException(422, {"message": "Invalid timetable structure", "errors": errors})
+    if config_data.semester_count < 1 or config_data.cluster_count < 1:
+        raise HTTPException(422, "Semester and cluster counts must be positive")
+
     config = get_or_create_config(db, workspace.id)
+    lock_workspace_schedule(db, workspace.id)
 
     # Update structure fields
-    config.working_days = config_data.working_days
-    config.slot_template = config_data.slot_template
+    config.working_days = days
+    config.slot_template = slots
     config.semester_count = config_data.semester_count
     config.cluster_enabled = config_data.cluster_enabled
     config.cluster_count = config_data.cluster_count
@@ -106,8 +221,14 @@ def update_config(
     if config_data.department_name:
         config.department_name = config_data.department_name
 
-    db.commit()
-    db.refresh(config)
+    try:
+        db.flush()
+        _assert_active_schedules_fit_template(db, workspace.id)
+        db.commit()
+        db.refresh(config)
+    except Exception:
+        db.rollback()
+        raise
 
     return config
 
@@ -121,7 +242,7 @@ def update_config(
 def apply_structure(
     db: Session = Depends(get_db),
     workspace: Workspace = Depends(get_active_workspace),
-    _a: User = Depends(require_editor)
+    _a: User = Depends(require_admin)
 ):
     """
     Apply the configured structure to timeslots table.
@@ -129,6 +250,10 @@ def apply_structure(
     """
     try:
         config = get_or_create_config(db, workspace.id)
+        days = _normalized_working_days(config.working_days)
+        errors, slots = _validate_slot_template(config.slot_template)
+        if errors:
+            raise HTTPException(409, {"message": "Configured timetable structure is invalid", "errors": errors})
 
         # Clear existing timeslots for this workspace
         db.query(TimeSlot).filter(
@@ -137,8 +262,8 @@ def apply_structure(
 
         # Generate timeslots for each working day
         count = 0
-        for day in config.working_days:
-            for slot in config.slot_template:
+        for day in days:
+            for slot in slots:
                 timeslot = TimeSlot(
                     day=day,
                     start_time=slot["start_time"],
@@ -159,6 +284,9 @@ def apply_structure(
             "total_slots": count
         }
 
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(500, f"Error applying structure: {str(e)}")
@@ -169,26 +297,41 @@ def apply_structure(
 def reset_to_default(
     db: Session = Depends(get_db),
     workspace: Workspace = Depends(get_active_workspace),
-    _a: User = Depends(require_editor)
+    _a: User = Depends(require_admin)
 ):
     """Reset configuration to default values"""
     try:
-        config = db.query(InstitutionConfig).filter(
-            InstitutionConfig.workspace_id == workspace.id
-        ).first()
-
-        if config:
-            db.delete(config)
-            db.commit()
-
-        # Create new default config
-        config = InstitutionConfig(workspace_id=workspace.id)
-        db.add(config)
+        config = get_or_create_config(db, workspace.id)
+        lock_workspace_schedule(db, workspace.id)
+        config.working_days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+        config.slot_template = [
+            {"label": "I", "start_time": "08:30", "end_time": "09:25", "slot_type": "PERIOD"},
+            {"label": "II", "start_time": "09:25", "end_time": "10:20", "slot_type": "PERIOD"},
+            {"label": "Break", "start_time": "10:20", "end_time": "10:40", "slot_type": "BREAK"},
+            {"label": "III", "start_time": "10:40", "end_time": "11:35", "slot_type": "PERIOD"},
+            {"label": "IV", "start_time": "11:35", "end_time": "12:30", "slot_type": "PERIOD"},
+            {"label": "Lunch", "start_time": "12:30", "end_time": "13:25", "slot_type": "LUNCH"},
+            {"label": "V", "start_time": "13:25", "end_time": "14:20", "slot_type": "PERIOD"},
+            {"label": "VI", "start_time": "14:20", "end_time": "15:15", "slot_type": "PERIOD"},
+            {"label": "VII", "start_time": "15:15", "end_time": "16:10", "slot_type": "PERIOD"},
+        ]
+        config.semester_count = 8
+        config.cluster_enabled = True
+        config.cluster_count = 4
+        config.institution_name = "BMS INSTITUTE OF TECHNOLOGY & MANAGEMENT"
+        config.institution_address = "AVALAHALLI, YELAHANKA, BENGALURU-560119"
+        config.department_name = "DEPARTMENT OF COMPUTER SCIENCE AND ENGINEERING"
+        config.logo_url = None
+        db.flush()
+        _assert_active_schedules_fit_template(db, workspace.id)
         db.commit()
         db.refresh(config)
 
         return config
 
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(500, f"Error resetting config: {str(e)}")
@@ -196,30 +339,9 @@ def reset_to_default(
 
 @router.post("/validate-template")
 @router.post("validate-template")  # 🔥 Handle both
-def validate_template(slots: list):
+def validate_template(slots: list, _admin: User = Depends(require_admin)):
     """Validate slot template before saving"""
-    errors = []
-
-    if len(slots) == 0:
-        errors.append("At least one slot is required")
-
-    # Check required fields
-    for i, slot in enumerate(slots):
-        if not slot.get("label"):
-            errors.append(f"Slot {i+1}: label is required")
-        if not slot.get("start_time"):
-            errors.append(f"Slot {i+1}: start_time is required")
-        if not slot.get("end_time"):
-            errors.append(f"Slot {i+1}: end_time is required")
-        if not slot.get("slot_type"):
-            errors.append(f"Slot {i+1}: slot_type is required")
-        if slot.get("slot_type") not in ["PERIOD", "BREAK", "LUNCH"]:
-            errors.append(f"Slot {i+1}: slot_type must be PERIOD, BREAK, or LUNCH")
-
-    # Check for time overlaps
-    for i in range(len(slots) - 1):
-        if slots[i].get("end_time") != slots[i+1].get("start_time"):
-            errors.append(f"Gap/overlap between slot {i+1} and {i+2}")
+    errors, _ = _validate_slot_template(slots)
 
     return {
         "valid": len(errors) == 0,
@@ -240,7 +362,7 @@ async def upload_logo(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     workspace: Workspace = Depends(get_active_workspace),
-    _a: User = Depends(require_editor)
+    _a: User = Depends(require_admin)
 ):
     """Upload institution logo"""
 

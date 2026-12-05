@@ -4,16 +4,26 @@ Removed SQLite fallback - uses PostgreSQL only
 """
 
 import os
+from urllib.parse import quote_plus
 from dotenv import load_dotenv
 
 load_dotenv()
 
 # ── Database ──────────────────────────────────────────────────
 # 🔥 CRITICAL: Removed SQLite fallback - uses PostgreSQL ONLY
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql+psycopg2://timetable_user:jaul@127.0.0.1:5432/timetable_db"
-)
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    db_password = os.getenv("POSTGRES_PASSWORD")
+    if not db_password:
+        raise RuntimeError("Set DATABASE_URL or POSTGRES_PASSWORD before starting the backend")
+    DATABASE_URL = (
+        "postgresql+psycopg2://"
+        f"{os.getenv('POSTGRES_USER', 'timetable_user')}:"
+        f"{quote_plus(db_password)}@"
+        f"{os.getenv('POSTGRES_HOST', 'localhost')}:"
+        f"{os.getenv('POSTGRES_PORT', '5432')}/"
+        f"{os.getenv('POSTGRES_DB', 'timetable_db')}"
+    )
 
 # Verify it's PostgreSQL
 if "postgresql" not in DATABASE_URL:
@@ -35,9 +45,7 @@ APP_VERSION = "2.1"
 DEBUG       = os.getenv("DEBUG", "false").lower() == "true"
 
 # ── CORS ─────────────────────────────────────────────────────
-ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-]
+ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000",
+).split(",") if origin.strip()]

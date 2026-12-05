@@ -13,6 +13,7 @@ class Lab(Base):
     __tablename__ = "labs"
 
     id             = Column(Integer, primary_key=True, index=True)
+    workspace_id   = Column(Integer, ForeignKey("workspaces.id"), nullable=False, default=9, index=True)
     lab_name       = Column(String, nullable=False)
     lab_code       = Column(String, nullable=True)
     batch          = Column(String, nullable=True)   # "A", "B", or NULL
@@ -22,6 +23,7 @@ class Lab(Base):
     # stays consistent with whatever Rooms actually has.
     room_id        = Column(Integer, ForeignKey("rooms.id"), nullable=True)
     department_id  = Column(Integer, ForeignKey("departments.id"), nullable=True)  # NULL = shared (legacy)
+    cluster        = Column(Integer, nullable=True)
     # ✅ Name of another Lab row this lab is paired with (e.g. DBMS Lab-A's
     # paired_lab_name = "ADA Lab-A"). When both labs in a pair get randomly
     # assigned to the same day by the generator, they're placed into one

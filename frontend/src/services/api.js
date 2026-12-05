@@ -1,7 +1,7 @@
 import axios from "axios";
 
 const API = axios.create({
-  baseURL: "http://127.0.0.1:8000",
+  baseURL: (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, ""),
   headers: { "Content-Type": "application/json" },
 });
 
@@ -21,13 +21,18 @@ API.interceptors.response.use(
       if (!url.includes("/auth/login") && !url.includes("/auth/signup")) {
         localStorage.removeItem("token");
         localStorage.removeItem("role");
+        localStorage.removeItem("userRole");
         localStorage.removeItem("user");
+        localStorage.removeItem("isAuthenticated");
+        localStorage.removeItem("userEmail");
         window.location.href = "/login";
       }
     }
     return Promise.reject(err);
   }
 );
+
+export const API_BASE_URL = API.defaults.baseURL;
 
 // ── AUTH ──────────────────────────────────────────────────────────────────────
 export const signup = (data) => API.post("/auth/signup", data);
@@ -127,6 +132,16 @@ export const bulkImportLabs = async (records) => {
   return { data: res.data };
 };
 
+const savedTimetableCacheContext = () => {
+  let user = {};
+  try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch { }
+  const workspace = user.workspace_id ?? "legacy";
+  const owner = user.role === "admin"
+    ? `admin:${user.id ?? user.email ?? "anonymous"}`
+    : `department:${user.department_id ?? "unassigned"}:cluster:${user.cluster ?? "all"}`;
+  return { user, key: `saved_timetables:${workspace}:${owner}` };
+};
+
 // ── SAVED TIMETABLES ──────────────────────────────────────────────────────────
 export const savedTimetablesAPI = {
   async getAll() {
@@ -222,8 +237,21 @@ export const savedTimetablesAPI = {
 
   async loadFromLocalStorage() {
     try {
-      const local = JSON.parse(localStorage.getItem("saved_timetables") || "[]");
-      return local;
+      const { user, key } = savedTimetableCacheContext();
+      const local = JSON.parse(localStorage.getItem(key) || "null");
+      if (Array.isArray(local)) return local;
+      // Legacy browser data remains untouched. Only adopt rows whose recorded
+      // department and cluster match this coordinator's scope.
+      const legacy = JSON.parse(localStorage.getItem("saved_timetables") || "[]");
+      if (!Array.isArray(legacy)) return [];
+      const scoped = user.role === "admin"
+        ? legacy.filter(row => !row.workspace_id || String(row.workspace_id) === String(user.workspace_id))
+        : legacy.filter(row =>
+            String(row.department_id) === String(user.department_id)
+            && String(row.cluster) === String(user.cluster)
+          );
+      localStorage.setItem(key, JSON.stringify(scoped));
+      return scoped;
     } catch {
       return [];
     }
@@ -278,8 +306,10 @@ export const facultyTimetableAPI = {
       .catch(err => { console.error("Save faculty TT error:", err); return null; });
   },
 
-  getAll() {
-    return API.get("/saved-faculty-tt/")
+  getAll(snapshotType = "regular") {
+    return API.get("/saved-faculty-tt/", {
+      params: snapshotType ? { snapshot_type: snapshotType } : {},
+    })
       .then(res => res.data)
       .catch(err => { console.error("Fetch faculty TT error:", err); return []; });
   },
@@ -314,6 +344,7 @@ export const facultyTimetableAPI = {
     if (filters.faculty_name) params.append("faculty_name", filters.faculty_name);
     if (filters.semester) params.append("semester", filters.semester);
     if (filters.is_archived !== undefined) params.append("is_archived", filters.is_archived);
+    if (filters.snapshot_type) params.append("snapshot_type", filters.snapshot_type);
 
     return API.get(`/saved-faculty-tt/search?${params}`)
       .then(res => res.data)

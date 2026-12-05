@@ -4,7 +4,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 const NAV_ITEMS = [
   { label: "Dashboard", icon: "▣", path: "/dashboard", access: "all" },
   { label: "My Timetable", icon: "🗓", path: "/my-timetable", access: "faculty" },
-  { label: "Structure", icon: "🏗️", path: "/structure", access: "editor" },
+  { label: "Structure", icon: "🏗️", path: "/structure", access: "admin" },
   { label: "Faculty", icon: "👤", path: "/faculty", access: "editor" },
   { label: "Subjects", icon: "📚", path: "/subjects", access: "editor" },
   { label: "Sections", icon: "🗂", path: "/sections", access: "editor" },
@@ -29,7 +29,7 @@ export default function Sidebar() {
   const isLoggedIn = localStorage.getItem("isAuthenticated") === "true";
   // "My Timetable" is visible to plain faculty accounts, and to admins
   // who are also linked to a faculty record (e.g. a department head).
-  const canSeeMyTimetable = role === "faculty" || (isAdmin && !!user.faculty_id);
+  const canSeeMyTimetable = role === "faculty" || ((isAdmin || role === "coordinator") && !!user.faculty_id);
 
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("sidebarCollapsed") === "true");
 
@@ -78,7 +78,7 @@ export default function Sidebar() {
       <nav style={{ flex: 1, padding: "6px 10px", overflowY: "auto", overflowX: "hidden" }}>
         {NAV_ITEMS.map(item => {
           if (item.access === "admin" && !isAdmin) return null;
-          if (item.access === "editor" && role !== "coordinator") return null;
+          if (item.access === "editor" && !["admin", "coordinator"].includes(role)) return null;
           if (item.access === "faculty" && !canSeeMyTimetable) return null;
 
           const active = location.pathname === item.path;

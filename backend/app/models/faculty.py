@@ -6,6 +6,7 @@ class Faculty(Base):
     __tablename__ = "faculty"
 
     id          = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=False, default=9, index=True)
     name        = Column(String, nullable=False)
     designation = Column(String, nullable=True)
     subjects    = Column(String, nullable=True)  # comma-separated

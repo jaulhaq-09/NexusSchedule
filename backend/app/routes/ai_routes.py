@@ -6,15 +6,16 @@ from app.database.db import get_db
 from app.models.subject import Subject
 from app.models.faculty import Faculty
 from app.routes.auth_routes import require_admin
+from app.models.user import User
 
 router = APIRouter(prefix="/ai", tags=["AI"], dependencies=[Depends(require_admin)])
 
 class CoordinatorRequest(BaseModel):
     subject_id: int
 @router.get("/suggest-coordinators-bulk")
-def suggest_coordinators_bulk(db: Session = Depends(get_db)):
-    subjects = db.query(Subject).all()
-    all_faculty = db.query(Faculty).all()
+def suggest_coordinators_bulk(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    subjects = db.query(Subject).filter(Subject.workspace_id == admin.workspace_id).all()
+    all_faculty = db.query(Faculty).filter(Faculty.workspace_id == admin.workspace_id).all()
 
     payload = []
     no_match_ids = []
@@ -24,6 +25,8 @@ def suggest_coordinators_bulk(db: Session = Depends(get_db)):
         eligible = [
             f for f in all_faculty
             if subject.subject_name.lower() in (f.subjects or "").lower()
+            and f.department_id in (None, subject.department_id)
+            and (subject.cluster is None or f.cluster in (None, subject.cluster))
         ]
         if not eligible:
             no_match_ids.append(subject.id)
@@ -52,7 +55,10 @@ def suggest_coordinators_bulk(db: Session = Depends(get_db)):
                     suggestions = batch_result[sid_str]
                     # Resolve each suggestion's real faculty_id by matching name —
                     # never trust the AI to invent or echo back a numeric ID.
-                    name_to_id = {f.name: f.id for f in eligible_by_subject[item["subject_id"]]}
+                    name_counts = {}
+                    for faculty in eligible_by_subject[item["subject_id"]]:
+                        name_counts[faculty.name] = name_counts.get(faculty.name, 0) + 1
+                    name_to_id = {f.name: f.id for f in eligible_by_subject[item["subject_id"]] if name_counts[f.name] == 1}
                     for s in suggestions:
                         s["faculty_id"] = name_to_id.get(s.get("faculty_name"))
                     results[item["subject_id"]] = {"suggestions": suggestions}
@@ -67,19 +73,26 @@ def suggest_coordinators_bulk(db: Session = Depends(get_db)):
     return {"results": results}
 
 @router.post("/assign-coordinator")
-def assign_coordinator(subject_id: int, faculty_id: int, db: Session = Depends(get_db)):
+def assign_coordinator(subject_id: int, faculty_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     from datetime import datetime
-    subject = db.query(Subject).filter(Subject.id == subject_id).first()
+    subject = db.query(Subject).filter(Subject.id == subject_id, Subject.workspace_id == admin.workspace_id).first()
     if not subject:
         raise HTTPException(404, "Subject not found")
+    faculty = db.query(Faculty).filter(Faculty.id == faculty_id, Faculty.workspace_id == admin.workspace_id).first()
+    if (
+        not faculty
+        or faculty.department_id not in (None, subject.department_id)
+        or (subject.cluster is not None and faculty.cluster not in (None, subject.cluster))
+    ):
+        raise HTTPException(400, "Faculty is outside this subject's department, cluster, or workspace")
     subject.coordinator_faculty_id = faculty_id
     subject.coordinator_assigned_at = datetime.utcnow()
     db.commit()
     return {"status": "assigned"}
 
 @router.get("/identify-core-subjects")
-def identify_core_subjects(db: Session = Depends(get_db)):
-    subjects = db.query(Subject).all()
+def identify_core_subjects(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    subjects = db.query(Subject).filter(Subject.workspace_id == admin.workspace_id).all()
     names = [s.subject_name for s in subjects]
 
     # No fallback — if Gemini fails, the request fails honestly instead of

@@ -8,6 +8,7 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=False, default=9, index=True)
     name = Column(String(100), nullable=False)
     email = Column(String(255), unique=True, index=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
@@ -38,6 +39,7 @@ class User(Base):
         """Serialize user to dictionary"""
         return {
             "id": self.id,
+            "workspace_id": self.workspace_id,
             "name": self.name,
             "email": self.email,
             "role": self.role,

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import API, { facultyTimetableAPI, savedTimetablesAPI } from "../services/api";
+import API, { API_BASE_URL, facultyTimetableAPI, savedTimetablesAPI } from "../services/api";
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import { useLocation } from "react-router-dom";
@@ -226,7 +226,7 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
     setInstitutionConfig(configRes || {});
 
     if (configRes?.logo_url && !configRes.logo_url.startsWith('http')) {
-      configRes.logo_url = `http://localhost:8000${configRes.logo_url}`;
+      configRes.logo_url = `${API_BASE_URL}${configRes.logo_url}`;
     }
 
     // ✅ CHANGED: restrictToSelf still auto-locks to the logged-in user's own
@@ -257,12 +257,18 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
     if (!viewingFaculty || !saveLabel.trim()) { showToast("Enter a label", "error"); return; }
     setSaving(true);
     try {
-      const scheduleData = buildSchedule(viewingFaculty, sectionTimetables, sections, slotTemplate);
+      const targetFaculty = faculties.find(f => f.name === viewingFaculty);
+      const scheduleData = buildSchedule(viewingFaculty, sectionTimetables, sections, slotTemplate, targetFaculty?.id);
+      const matchedSemesters = [...new Set(
+        (scheduleData.entries || [])
+          .map(e => sections.find(s => s.section_name === e.section)?.semester)
+          .filter(Boolean)
+      )];
       const result = await facultyTimetableAPI.save({
-        faculty_id: faculties.find(f => f.name === viewingFaculty)?.id || 0,
+        faculty_id: targetFaculty?.id || 0,
         faculty_name: viewingFaculty,
         academic_year: academicYear,
-        semester: 1,
+        semester: matchedSemesters[0] || 1,
         timetable_data: JSON.stringify(scheduleData.entries),
         comments: saveLabel,
       });
@@ -761,10 +767,11 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
   );
 }
 
-function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate) {
+function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, facultyId = null) {
   const facultyEntries = [];
   const sectionSet = new Set();
   const daysSet = new Set();
+  const targetNameNorm = (facultyName || "").trim().toLowerCase();
 
   let slots = slotTemplate;
   if (slots && typeof slots === "object" && !Array.isArray(slots)) {
@@ -775,6 +782,20 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate) {
     .filter(slot => slot.slot_type === "PERIOD")
     .map(slot => `${slot.start_time} - ${slot.end_time}`);
 
+  const unitMatchesFaculty = (unit) => {
+    const unitIds = Array.isArray(unit.faculty_ids)
+      ? unit.faculty_ids.map(String)
+      : (unit.faculty_id != null ? [String(unit.faculty_id)] : []);
+    if (facultyId != null && unitIds.length > 0) {
+      return unitIds.includes(String(facultyId));
+    }
+    const tokens = (unit.facultyName || "")
+      .split("/")
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean);
+    return tokens.includes(targetNameNorm);
+  };
+
   if (Array.isArray(sectionTimetables)) {
     sectionTimetables.forEach((tt) => {
       let data = tt.timetable_data;
@@ -783,29 +804,33 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate) {
       }
       if (Array.isArray(data)) {
         data.forEach(entry => {
-          const entryFaculty = entry.facultyName || "—";
-          if (!entryFaculty.includes(facultyName)) return;
-
+          const units = entry.isBatchSplit
+            ? [entry.batchA, entry.batchB].filter(Boolean)
+            : [entry];
           const sec = sections?.find(s => String(s.id) === String(tt.section_id));
           const secName = sec?.section_name || "—";
           const cluster = sec?.cluster || "—";
           const cleanDay = (entry.day || "").toUpperCase().trim();
           const cleanTime = (entry.time || "").trim();
 
-          facultyEntries.push({
-            day: cleanDay,
-            time: cleanTime,
-            subject: entry.subject,
-            code: entry.code || entry.subjectCode || "",
-            section: secName,
-            cluster,
-            room: entry.room || "—",
-            isLab: entry.isLab,
-            displayFaculty: entry.isLab ? entryFaculty : "",
-          });
+          units.forEach(unit => {
+            if (!unitMatchesFaculty(unit)) return;
+            const unitFaculty = unit.facultyName || entry.facultyName || "—";
+            facultyEntries.push({
+              day: cleanDay,
+              time: cleanTime,
+              subject: unit.subject || entry.subject,
+              code: unit.code || entry.code || entry.subjectCode || "",
+              section: secName,
+              cluster,
+              room: unit.roomName || entry.roomName || entry.room || "—",
+              isLab: !!(entry.isLab || unit.isLab),
+              displayFaculty: (entry.isLab || unit.isLab) ? unitFaculty : "",
+            });
 
-          if (cleanDay) daysSet.add(cleanDay);
-          sectionSet.add(secName);
+            if (cleanDay) daysSet.add(cleanDay);
+            sectionSet.add(secName);
+          });
         });
       }
     });
@@ -821,7 +846,7 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate) {
     return true;
   });
 
-  const dayOrder = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
+  const dayOrder = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
   const days = dayOrder.filter(d => daysSet.has(d));
   const labCount = deduplicatedEntries.filter(e => e.isLab).length;
   const theoryCount = deduplicatedEntries.filter(e => !e.isLab).length;

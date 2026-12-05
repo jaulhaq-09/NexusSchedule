@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import MonitoringDashboard from "../components/MonitoringDashboard";
-import API, { getDepartments, createFacultyLogin, resetUserPassword, getUsers, createUser, updateUserRole, updateUserStatus, updateUserProfile, deleteUser, getFaculty, getSubjects, getSections, getLabs, savedTimetablesAPI, facultyTimetableAPI } from "../services/api";
+import API, { createFacultyLogin, resetUserPassword, getUsers, createUser, updateUserRole, updateUserStatus, updateUserProfile, deleteUser, getFaculty, getSubjects, getSections, getLabs, savedTimetablesAPI, facultyTimetableAPI } from "../services/api";
 import { additionalClassAPI } from "../services/additionalClassApi";
 import { useLocation } from "react-router-dom";
 
@@ -75,10 +75,8 @@ export default function Admin() {
   const loadStats = async () => {
     try {
       setLoading(true);
-      const response = await fetch("http://localhost:8000/stats", { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } });
-      if (!response.ok) throw new Error("Failed to fetch stats");
-      const data = await response.json();
-      setStats(data);
+      const response = await API.get("/stats");
+      setStats(response.data);
     } catch (err) {
       console.error("Stats error:", err);
       showToast("Failed to load stats", "error");
@@ -178,7 +176,7 @@ export default function Admin() {
     loadStats();
     loadOverviewExtras();
     loadOperationalData();
-    getDepartments().then(res => setDepartments(res.data || [])).catch(() => { });
+    API.get("/departments", { params: { include_inactive: true } }).then(res => setDepartments(res.data || [])).catch(() => { });
   }, []);
 
   const loadUsers = async () => {
@@ -294,7 +292,7 @@ export default function Admin() {
       await API.post("/departments", { name, code });
       showToast(`✅ Department ${code} added`);
       setNewDept({ name: "", code: "" });
-      const res = await getDepartments();
+      const res = await API.get("/departments", { params: { include_inactive: true } });
       setDepartments(res.data || []);
     } catch (err) {
       showToast(err.response?.data?.detail || "Failed to add department", "error");
@@ -303,15 +301,17 @@ export default function Admin() {
     }
   };
 
-  const handleRemoveDepartment = async (d) => {
-    if (!window.confirm(`Deactivate department ${d.code}? Faculty and sections keep their data.`)) return;
+  const handleDepartmentStatus = async (d) => {
+    const activate = d.is_active === false;
+    if (!window.confirm(`${activate ? "Reactivate" : "Deactivate"} department ${d.code}? Existing data will be preserved.`)) return;
     try {
-      await API.delete(`/departments/${d.id}`);
-      showToast(`Department ${d.code} deactivated`);
-      const res = await getDepartments();
+      if (activate) await API.patch(`/departments/${d.id}/status`, { is_active: true });
+      else await API.delete(`/departments/${d.id}`);
+      showToast(`Department ${d.code} ${activate ? "reactivated" : "deactivated"}`);
+      const res = await API.get("/departments", { params: { include_inactive: true } });
       setDepartments(res.data || []);
     } catch (err) {
-      showToast(err.response?.data?.detail || "Failed to deactivate department", "error");
+      showToast(err.response?.data?.detail || "Failed to update department status", "error");
     }
   };
 
@@ -775,16 +775,16 @@ export default function Admin() {
               <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: "#F0EDE8" }}>Departments</h3>
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "16px" }}>
-              {departments.filter(d => d.is_active !== false).length === 0 ? (
+              {departments.length === 0 ? (
                 <div style={{ color: "#64748B", fontSize: "13px" }}>No departments yet</div>
-              ) : departments.filter(d => d.is_active !== false).map(d => (
-                <div key={d.id} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "6px 10px 6px 12px", borderRadius: "8px", background: "rgba(234,179,8,0.08)", border: "1px solid rgba(234,179,8,0.25)" }}>
+              ) : departments.map(d => (
+                <div key={d.id} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "6px 10px 6px 12px", borderRadius: "8px", background: d.is_active === false ? "rgba(100,116,139,0.08)" : "rgba(234,179,8,0.08)", border: d.is_active === false ? "1px solid rgba(100,116,139,0.25)" : "1px solid rgba(234,179,8,0.25)", opacity: d.is_active === false ? 0.72 : 1 }}>
                   <span style={{ fontSize: "12px", fontWeight: "700", color: "#EAB308", fontFamily: "JetBrains Mono, monospace" }}>{d.code}</span>
                   <span style={{ fontSize: "12px", color: "#94A3B8" }}>{d.name}</span>
                   <button
-                    onClick={() => handleRemoveDepartment(d)}
-                    title="Deactivate"
-                    style={{ background: "none", border: "none", color: "#F87171", cursor: "pointer", fontSize: "12px", padding: 0 }}
+                    onClick={() => handleDepartmentStatus(d)}
+                    title={d.is_active === false ? "Reactivate" : "Deactivate"}
+                    style={{ background: "none", border: "none", color: d.is_active === false ? "#34D399" : "#F87171", cursor: "pointer", fontSize: "12px", padding: 0 }}
                   >✕</button>
                 </div>
               ))}
@@ -1199,7 +1199,7 @@ export default function Admin() {
                   style={{ ...inputSt, marginBottom: "16px", cursor: "pointer" }}
                 >
                   <option value="">— Select department —</option>
-                  {departments.map(d => (
+                  {departments.filter(d => d.is_active !== false).map(d => (
                     <option key={d.id} value={String(d.id)}>{d.code} — {d.name}</option>
                   ))}
                 </select>

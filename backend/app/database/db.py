@@ -16,15 +16,22 @@ from sqlalchemy.pool import NullPool, QueuePool
 # POSTGRESQL CONFIGURATION
 # ═══════════════════════════════════════════════════════════════════════════════
 
-# Get environment variables or use defaults
+# Get the full database URL when provided (Docker/hosted deployments), or
+# assemble one from the PostgreSQL service settings for local development.
 POSTGRES_USER = os.getenv("POSTGRES_USER", "timetable_user")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "jaul")
+POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD")
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
 POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
 POSTGRES_DB = os.getenv("POSTGRES_DB", "timetable_db")
 
-# Force IPv4 connection (127.0.0.1 instead of localhost which tries IPv6)
-DATABASE_URL = f"postgresql+psycopg2://{POSTGRES_USER}:{quote_plus(POSTGRES_PASSWORD)}@127.0.0.1:{POSTGRES_PORT}/{POSTGRES_DB}"
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    if not POSTGRES_PASSWORD:
+        raise RuntimeError("Set DATABASE_URL or POSTGRES_PASSWORD before starting the backend")
+    DATABASE_URL = (
+        f"postgresql+psycopg2://{POSTGRES_USER}:"
+        f"{quote_plus(POSTGRES_PASSWORD)}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
+    )
 
 print(f"\n{'='*80}")
 print(f"[DATABASE] PostgreSQL Configuration")

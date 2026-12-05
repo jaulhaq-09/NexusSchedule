@@ -5,6 +5,7 @@ const PALETTE = [
   "#EC4899", "#14B8A6", "#F97316", "#84CC16", "#06B6D4",
   "#A78BFA", "#FB7185", "#34D399", "#FBBF24", "#60A5FA",
 ];
+const labSelectionKey = lab => String(lab?.id ?? `legacy:${lab?.department_id ?? "shared"}:${lab?.name}`);
 
 const TimetableGrid = forwardRef(function TimetableGrid({
   DAYS, SLOTS, grid, data, editCell, setEditCell, cellInput, setCellInput, saveEdit,
@@ -44,8 +45,10 @@ const TimetableGrid = forwardRef(function TimetableGrid({
             <div style={{ width: "70px", height: "70px", borderRadius: "50%", border: "2px solid #000", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px", color: "#999" }}>LOGO</div>
           )}
           <div style={{ flex: 1, textAlign: "center", paddingTop: "4px" }}>
-            <div style={{ fontSize: "17px", fontWeight: "900", letterSpacing: "1px", color: "#000", marginBottom: "2px" }}>{institutionName || "BMS INSTITUTE OF TECHNOLOGY & MANAGEMENT"}</div>
-            <div style={{ fontSize: "11px", fontWeight: "700", color: "#000", marginBottom: "2px" }}>{institutionAddress || "AVALAHALLI, YELAHANKA, BENGALURU-560119"}</div>
+            <div style={{ fontSize: "17px", fontWeight: "900", letterSpacing: "1px", color: "#000", marginBottom: "2px" }}>{institutionName || "INSTITUTION TIMETABLE"}</div>
+            {institutionAddress && (
+              <div style={{ fontSize: "11px", fontWeight: "700", color: "#000", marginBottom: "2px" }}>{institutionAddress}</div>
+            )}
             {departmentName && (
               <div style={{ fontSize: "12px", fontWeight: "700", color: "#000", marginBottom: "4px" }}>{departmentName.toUpperCase()}</div>
             )}
@@ -214,7 +217,7 @@ const TimetableGrid = forwardRef(function TimetableGrid({
                 // does). Any lab that has a partner now counts as visible
                 // regardless of its checkbox state.
                 const parsePartners = (str) => (str || "").split(",").map(s => s.trim()).filter(Boolean);
-                const visibleLabs = labConfig.filter(l => selectedLabs.has(l.name) || parsePartners(l.pairedLabName).length > 0);
+                const visibleLabs = labConfig.filter(l => selectedLabs.has(labSelectionKey(l)) || parsePartners(l.pairedLabName).length > 0);
 
                 const findMatchingLab = (subjectName) => {
                   const normalized = (subjectName || "").toLowerCase();
@@ -284,7 +287,7 @@ const TimetableGrid = forwardRef(function TimetableGrid({
 
           {/* ── Signatures: 5 blocks, matching the PDF (HOD row dropped) ── */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", marginTop: "40px", gap: "8px" }}>
-            {["TIMETABLE OFFICERS", "CHIEF TIMETABLE OFFICER", `HEAD(CSE-D${clusterVal})`, "DEAN (ACA)", "PRINCIPAL"].map((label) => (
+            {["TIMETABLE OFFICERS", "CHIEF TIMETABLE OFFICER", departmentName ? `HEAD(${departmentName}-D${clusterVal})` : `HEAD(CLUSTER ${clusterVal})`, "DEAN (ACA)", "PRINCIPAL"].map((label) => (
               <div key={label} style={{ textAlign: "center", padding: "0 8px" }}>
                 <div style={{ height: "40px", borderBottom: "1.5px solid #000", marginBottom: "6px" }} />
                 <div style={{ fontSize: "8px", fontWeight: "700", color: "#000", textTransform: "uppercase", letterSpacing: "0.5px" }}>{label}</div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import API from '../services/api';
 
 const MonitoringDashboard = () => {
   const [metrics, setMetrics] = useState(null);
@@ -10,19 +11,12 @@ const MonitoringDashboard = () => {
     // Fetch metrics every 5 seconds
     const fetchMetrics = async () => {
       try {
-        const authHeaders = { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } };
-        const metricsResponse = await fetch('http://localhost:8000/api/metrics', authHeaders);
-        const endpointsResponse = await fetch('http://localhost:8000/api/metrics/endpoints', authHeaders);
-        
-        if (!metricsResponse.ok || !endpointsResponse.ok) {
-          throw new Error('Failed to fetch metrics');
-        }
-        
-        const metricsData = await metricsResponse.json();
-        const endpointsData = await endpointsResponse.json();
-        
-        setMetrics(metricsData);
-        setEndpoints(endpointsData);
+        const [metricsRes, endpointsRes] = await Promise.all([
+          API.get('/api/metrics'),
+          API.get('/api/metrics/endpoints'),
+        ]);
+        setMetrics(metricsRes.data);
+        setEndpoints(endpointsRes.data);
         setLoading(false);
         setError(null);
       } catch (err) {

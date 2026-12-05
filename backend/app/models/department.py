@@ -16,7 +16,7 @@ class Department(Base):
     
     # Department Details
     name = Column(String(200), nullable=False)  # "Computer Science & Engineering"
-    code = Column(String(50), nullable=False, unique=True, index=True)  # "CSE"
+    code = Column(String(50), nullable=False, index=True)  # Unique within a workspace
     short_name = Column(String(100), nullable=True)  # "CS&E"
     
     # Department Head

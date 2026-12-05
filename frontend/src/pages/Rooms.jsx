@@ -26,6 +26,11 @@ export default function Rooms() {
   useScrollToTop();  // ✅ ADD THIS LINE
 
   const [rooms, setRooms] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [ownerDepartment, setOwnerDepartment] = useState("");
+  const [ownerCluster, setOwnerCluster] = useState("");
+  const [filterDept, setFilterDept] = useState("");
+  const [filterCluster, setFilterCluster] = useState("");
   const [name, setName] = useState("");
   const [type, setType] = useState("");
   const [capacity, setCapacity] = useState("");
@@ -33,10 +38,20 @@ export default function Rooms() {
   const [toast, setToast] = useState(null);
   const [search, setSearch] = useState("");
   const [deleteModal, setDeleteModal] = useState(null);
-  const isAdmin = localStorage.getItem("userRole") === "coordinator"; // coordinators manage their own dept+cluster data
   const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const role = me.role || localStorage.getItem("userRole");
+  const isAdmin = role === "admin";
+  const isCoordinator = role === "coordinator";
+  const canManage = isAdmin || isCoordinator;
+  const canEditRoom = room => isAdmin || (
+    isCoordinator &&
+    room.department_id != null &&
+    String(room.department_id) === String(me.department_id) &&
+    room.cluster != null &&
+    Number(room.cluster) === Number(me.cluster)
+  );
   const [editingCell, setEditingCellRaw] = useState(null); // { id, field }
-  const setEditingCell = (v) => { if (isAdmin) setEditingCellRaw(v); };
+  const setEditingCell = (v) => { if (canManage) setEditingCellRaw(v); };
   const [editValue, setEditValue] = useState("");
   const [showOCR, setShowOCR] = useState(false);
   const [showReset, setShowReset] = useState(false);
@@ -44,7 +59,14 @@ export default function Rooms() {
   const showToast = (msg, type = "success") => { setToast({ msg, type }); setTimeout(() => setToast(null), 3000); };
 
   const load = async () => {
-    try { const r = await API.get("/rooms"); setRooms(r.data || []); }
+    try {
+      const [r, d] = await Promise.all([
+        API.get("/rooms"),
+        API.get("/departments").catch(() => ({ data: [] })),
+      ]);
+      setRooms(r.data || []);
+      setDepartments(d.data || []);
+    }
     catch { showToast("Failed to load rooms", "error"); }
   };
 
@@ -62,7 +84,15 @@ export default function Rooms() {
   const addRoom = async () => {
     if (!validate()) return;
     try {
-      const r = await API.post("/rooms", { room_name: name.trim(), room_type: type.trim().toUpperCase(), capacity: Number(capacity) });
+      const r = await API.post("/rooms", {
+        room_name: name.trim(),
+        room_type: type.trim().toUpperCase(),
+        capacity: Number(capacity),
+        department_id: isAdmin ? (ownerDepartment ? Number(ownerDepartment) : null) : (me.department_id ?? null),
+        cluster: isAdmin
+          ? (ownerDepartment && ownerCluster ? Number(ownerCluster) : null)
+          : (me.cluster ? Number(me.cluster) : null),
+      });
       setRooms(p => [...p, r.data]);
       setName(""); setType(""); setCapacity(""); setErrors({});
       showToast(`Room "${name}" added`);
@@ -87,6 +117,10 @@ export default function Rooms() {
       room_name: field === "name" ? value.trim() : room.room_name,
       room_type: field === "type" ? value.trim().toUpperCase() : room.room_type,
       capacity: field === "capacity" ? Number(value) : room.capacity,
+      department_id: field === "dept" ? (value ? Number(value) : null) : (room.department_id ?? null),
+      cluster: field === "cluster"
+        ? (value ? Number(value) : null)
+        : (field === "dept" && !value ? null : (room.cluster ?? null)),
     };
 
     try {
@@ -108,10 +142,17 @@ export default function Rooms() {
     } catch (err) { showToast(err.response?.data?.detail || "Delete failed", "error"); setDeleteModal(null); }
   };
 
-  const filtered = rooms.filter(r =>
-    r.room_name?.toLowerCase().includes(search.toLowerCase()) ||
-    r.room_type?.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = rooms.filter(r => {
+    if (isAdmin && filterDept === "shared" && r.department_id != null) return false;
+    if (isAdmin && filterDept && filterDept !== "shared" && String(r.department_id ?? "") !== String(filterDept)) return false;
+    if (isAdmin && filterCluster === "shared" && r.cluster != null) return false;
+    if (isAdmin && filterCluster && filterCluster !== "shared" && String(r.cluster ?? "") !== String(filterCluster)) return false;
+    return (
+      r.room_name?.toLowerCase().includes(search.toLowerCase()) ||
+      r.room_type?.toLowerCase().includes(search.toLowerCase()) ||
+      (departments.find(d => String(d.id) === String(r.department_id))?.name || "Shared").toLowerCase().includes(search.toLowerCase())
+    );
+  });
 
   const css = `
     *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
@@ -195,7 +236,7 @@ export default function Rooms() {
             <h1>Room Management</h1>
             <p style={{ margin: 0 }}>Add, edit and manage rooms · {rooms.length} total</p>
           </div>
-          <div style={{ display: isAdmin ? "flex" : "none", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div style={{ display: canManage ? "flex" : "none", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <button
               onClick={() => setShowOCR(true)}
               style={{
@@ -217,6 +258,7 @@ export default function Rooms() {
             <button
               onClick={() => setShowReset(true)}
               style={{
+                display: "none",
                 padding: "6px 12px",
                 background: "rgba(239,68,68,0.15)",
                 color: "#F87171",
@@ -234,7 +276,7 @@ export default function Rooms() {
           </div>
         </div>
 
-        <div className="gc" style={{ display: isAdmin ? undefined : "none" }}>
+        <div className="gc" style={{ display: canManage ? undefined : "none" }}>
           <div className="ct">Add New Room</div>
           <div className="fg">
             <div className="fw">
@@ -257,6 +299,25 @@ export default function Rooms() {
               <input className={`fi${errors.capacity ? " err" : ""}`} placeholder="e.g. 75" type="number" min="1" value={capacity} onChange={e => { setCapacity(e.target.value); setErrors({}); }} />
               {errors.capacity && <span className="fe">{errors.capacity}</span>}
             </div>
+            {isAdmin && <div className="fw">
+              <label className="fl">Department ownership</label>
+              <select className="tsel" value={ownerDepartment} onChange={e => { setOwnerDepartment(e.target.value); if (!e.target.value) setOwnerCluster(""); }}>
+                <option value="">Shared across departments</option>
+                {departments.map(d => <option key={d.id} value={d.id}>{d.name} ({d.code})</option>)}
+              </select>
+            </div>}
+            {isAdmin && <div className="fw">
+              <label className="fl">Cluster</label>
+              <input
+                className="fi"
+                type="number"
+                min="1"
+                disabled={!ownerDepartment}
+                placeholder={!ownerDepartment ? "Shared" : "All clusters (blank) or 1, 2..."}
+                value={ownerDepartment ? ownerCluster : ""}
+                onChange={e => setOwnerCluster(e.target.value)}
+              />
+            </div>}
           </div>
           <button className="ba" onClick={addRoom}>Add Room</button>
         </div>
@@ -270,20 +331,38 @@ export default function Rooms() {
               </div>
               <div style={{ fontSize: "11px", color: "#64748B", marginTop: "3px" }}>💡 Click any cell to edit inline</div>
             </div>
-            <input className="si" placeholder="🔍 Search..." value={search} onChange={e => setSearch(e.target.value)} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              {isAdmin && (
+                <>
+                  <select className="tsel" style={{ width: "auto", minWidth: 135 }} value={filterDept} onChange={e => setFilterDept(e.target.value)}>
+                    <option value="">All Departments</option>
+                    <option value="shared">Common / Shared</option>
+                    {departments.map(d => <option key={d.id} value={String(d.id)}>{d.code} — {d.name}</option>)}
+                  </select>
+                  <select className="tsel" style={{ width: "auto", minWidth: 115 }} value={filterCluster} onChange={e => setFilterCluster(e.target.value)}>
+                    <option value="">All Clusters</option>
+                    <option value="shared">Shared (All)</option>
+                    {[...new Set(rooms.map(r => r.cluster).filter(c => c != null))].sort((a, b) => a - b).map(c => (
+                      <option key={c} value={String(c)}>Cluster {c}</option>
+                    ))}
+                  </select>
+                </>
+              )}
+              <input className="si" placeholder="🔍 Search..." value={search} onChange={e => setSearch(e.target.value)} />
+            </div>
           </div>
           {filtered.length === 0 ? (
             <div className="es"><div className="ei">🏫</div><p>{search ? "No match" : "No rooms yet"}</p></div>
           ) : (
             <table>
-              <thead><tr><th>#</th><th>Room</th><th>Type</th><th>Capacity</th><th>Actions</th></tr></thead>
+              <thead><tr><th>#</th><th>Room</th><th>Department</th><th>Cluster</th><th>Type</th><th>Capacity</th><th>Actions</th></tr></thead>
               <tbody>
                 {filtered.map((r, i) => (
                   <tr key={r.id}>
                     <td className="rn">{i + 1}</td>
 
                     {/* Room Name — click to edit */}
-                    <td onClick={() => { setEditingCell({ id: r.id, field: "name" }); setEditValue(r.room_name); }}>
+                    <td onClick={() => { if (!canEditRoom(r)) return; setEditingCell({ id: r.id, field: "name" }); setEditValue(r.room_name); }}>
                       {editingCell?.id === r.id && editingCell?.field === "name" ? (
                         <input
                           autoFocus className="edit-input"
@@ -300,8 +379,45 @@ export default function Rooms() {
                       )}
                     </td>
 
+                    <td>
+                      {isAdmin ? (
+                        <select
+                          className="edit-sel"
+                          style={{ width: "auto", minWidth: 90 }}
+                          value={r.department_id ?? ""}
+                          onChange={e => saveInlineEdit(r.id, "dept", e.target.value)}
+                        >
+                          <option value="">Shared</option>
+                          {departments.map(d => <option key={d.id} value={d.id}>{d.code}</option>)}
+                        </select>
+                      ) : (
+                        departments.find(d => String(d.id) === String(r.department_id))?.name || "Shared"
+                      )}
+                    </td>
+
+                    <td>
+                      {r.department_id == null ? (
+                        <span style={{ color: "#64748B", fontSize: "11px" }}>Global</span>
+                      ) : (
+                        <input
+                          type="number"
+                          min="1"
+                          disabled={!isAdmin}
+                          placeholder="All"
+                          defaultValue={r.cluster ?? ""}
+                          key={`rm-cl-${r.id}-${r.cluster}`}
+                          onBlur={e => {
+                            const nextVal = e.target.value.trim();
+                            const curVal = r.cluster != null ? String(r.cluster) : "";
+                            if (nextVal !== curVal) saveInlineEdit(r.id, "cluster", nextVal);
+                          }}
+                          style={{ width: "62px", padding: "4px 6px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "6px", color: "#EAB308", fontSize: "12px" }}
+                        />
+                      )}
+                    </td>
+
                     {/* Room Type — click to edit */}
-                    <td onClick={() => { setEditingCell({ id: r.id, field: "type" }); setEditValue(r.room_type); }}>
+                    <td onClick={() => { if (!canEditRoom(r)) return; setEditingCell({ id: r.id, field: "type" }); setEditValue(r.room_type); }}>
                       {editingCell?.id === r.id && editingCell?.field === "type" ? (
                         <select
                           autoFocus className="edit-sel"
@@ -319,7 +435,7 @@ export default function Rooms() {
                     </td>
 
                     {/* Capacity — click to edit */}
-                    <td onClick={() => { setEditingCell({ id: r.id, field: "capacity" }); setEditValue(String(r.capacity)); }}>
+                    <td onClick={() => { if (!canEditRoom(r)) return; setEditingCell({ id: r.id, field: "capacity" }); setEditValue(String(r.capacity)); }}>
                       {editingCell?.id === r.id && editingCell?.field === "capacity" ? (
                         <input
                           autoFocus className="edit-input" type="number" min="1" style={{ width: 72 }}
@@ -335,7 +451,7 @@ export default function Rooms() {
 
                     {/* Actions — Delete only, no Edit button */}
                     <td><div className="acts">
-                      <button className="bd" style={{ display: isAdmin ? undefined : "none" }} onClick={() => setDeleteModal(r)}>Delete</button>
+                      <button className="bd" style={{ display: canEditRoom(r) ? undefined : "none" }} onClick={() => setDeleteModal(r)}>Delete</button>
                     </div></td>
                   </tr>
                 ))}

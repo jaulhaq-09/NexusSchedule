@@ -7,6 +7,8 @@ export default function UnplacedClassesModal({
   data,
   facultyList,
   isBusyElsewhere,
+  isRoomBusy,
+  defaultRoomId,
   DAYS = [],
   PERIOD_SLOTS = [],
   SLOTS = [],
@@ -35,7 +37,11 @@ export default function UnplacedClassesModal({
   };
 
   const facBusyAt = (name, day, time, span) =>
-    namesOf(name).find(n => isBusyElsewhere(n, day, time, span));
+    namesOf(name).find(n => {
+      const matched = facultyList.find(f => f.name === n);
+      const fid = matched ? Number(matched.id || matched._id) : null;
+      return isBusyElsewhere(n, day, time, span, fid);
+    });
 
   // state of one cell for one unplaced class
   const cellStatus = (it, day, time) => {
@@ -46,6 +52,11 @@ export default function UnplacedClassesModal({
 
     if (data.some(e => e.day === day && covered(e.time, e.span).some(t => times.includes(t))))
       return { state: "blocked", reason: "This section already has a class here" };
+
+    const targetRoomId = it.roomId || defaultRoomId;
+    if (isRoomBusy && targetRoomId && times.some(t => isRoomBusy(targetRoomId, day, t))) {
+      return { state: "blocked", reason: "Room is already booked by another section then" };
+    }
 
     const takenByOther = Object.entries(picks).some(([id, m]) =>
       String(id) !== String(it.id) && m.day === day && covered(m.time, items.find(x => String(x.id) === String(id))?.span || 1).some(t => times.includes(t)));
@@ -71,10 +82,26 @@ export default function UnplacedClassesModal({
   const leftCount = items.length - readyCount;
 
   const apply = () => {
-    const placements = items.filter(isReady).map(it => ({
-      id: it.id, subject: it.subject, facultyName: facOf(it), span: it.span, isCore: it.isCore,
-      isLabNamed: it.isLabNamed, day: picks[it.id].day, time: picks[it.id].time,
-    }));
+    const placements = items.filter(isReady).map(it => {
+      const fName = facOf(it);
+      const matchedIds = namesOf(fName)
+        .map(n => facultyList.find(f => f.name === n))
+        .filter(Boolean)
+        .map(f => Number(f.id || f._id));
+      return {
+        id: it.id,
+        subject: it.subject,
+        facultyName: fName,
+        faculty_id: matchedIds.length === 1 ? matchedIds[0] : null,
+        faculty_ids: matchedIds,
+        room_id: it.roomId || (defaultRoomId ? Number(defaultRoomId) : null),
+        span: it.span,
+        isCore: it.isCore,
+        isLabNamed: it.isLabNamed,
+        day: picks[it.id].day,
+        time: picks[it.id].time,
+      };
+    });
     onApply(placements);
   };
 

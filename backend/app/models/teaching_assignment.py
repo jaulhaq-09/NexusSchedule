@@ -13,16 +13,17 @@ class TeachingAssignment(Base):
     __tablename__ = "teaching_assignments"
 
     id            = Column(Integer, primary_key=True, index=True)
+    workspace_id  = Column(Integer, ForeignKey("workspaces.id"), nullable=False, default=9, index=True)
     academic_year = Column(String, nullable=False, index=True)      # e.g. "2025-26"
     parity        = Column(String, nullable=False)                  # "odd" | "even"
-    section_id    = Column(Integer, nullable=False, index=True)
+    section_id    = Column(Integer, ForeignKey("sections.id", ondelete="CASCADE"), nullable=False, index=True)
     subject_name  = Column(String, nullable=False)
     kind          = Column(String, nullable=False, default="theory")  # "theory" | "lab"
     faculty_id    = Column(Integer, ForeignKey("faculty.id", ondelete="CASCADE"), nullable=False, index=True)
     hours_per_week = Column(Integer, nullable=True)
 
     __table_args__ = (
-        UniqueConstraint("academic_year", "parity", "section_id", "subject_name", "kind",
+        UniqueConstraint("workspace_id", "academic_year", "parity", "section_id", "subject_name", "kind",
                          name="uq_teaching_assignment"),
     )
 

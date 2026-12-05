@@ -2,11 +2,13 @@ import React, { useState, useEffect } from "react";
 
 const startOf = (time) => (time || "").split("-")[0].trim();
 
-export default function UnplacedClassesModal({
-  items,
-  data,
-  facultyList,
+export default function ConflictResolutionModal({
+  conflictDetails = [],
+  data = [],
+  facultyList = [],
   isBusyElsewhere,
+  isRoomBusy,
+  defaultRoomId,
   DAYS = [],
   PERIOD_SLOTS = [],
   SLOTS = [],
@@ -14,15 +16,17 @@ export default function UnplacedClassesModal({
   onRegenerate,
   onClose,
 }) {
-  const [picks, setPicks] = useState({}); // item id -> { day, time }
-  const [facs, setFacs] = useState({});   // item id -> faculty name chosen for it
+  const [selections, setSelections] = useState({}); // key -> new facultyId
+  const [moves, setMoves] = useState({});           // key -> { day, time }
 
-  useEffect(() => { setPicks({}); setFacs({}); }, [items]);
+  useEffect(() => {
+    setSelections({});
+    setMoves({});
+  }, [conflictDetails]);
 
-  const facOf = (it) => facs[it.id] ?? it.facultyName;
-  const namesOf = (name) => (name || "").split("/").map(n => n.trim()).filter(n => n && n !== "—" && n !== "-");
+  const conflictKey = (c) => `${c.day}|${c.time}|${c.facultyName}`;
 
-  const covered = (time, span) => {
+  const covered = (time, span = 1) => {
     const i = PERIOD_SLOTS.findIndex(p => p.time === time);
     if (i === -1) return [time];
     return PERIOD_SLOTS.slice(i, i + (span || 1)).map(p => p.time);
@@ -34,49 +38,40 @@ export default function UnplacedClassesModal({
     return a !== -1 && b === a + 1;
   };
 
-  const facBusyAt = (name, day, time, span) =>
-    namesOf(name).find(n => isBusyElsewhere(n, day, time, span));
+  const findEntry = (c) => data.find(e => e.day === c.day && e.time === c.time);
 
-  // state of one cell for one unplaced class
-  const cellStatus = (it, day, time) => {
+  const canMoveTo = (c, entry, day, time) => {
+    const span = entry?.span || 1;
     const ti = PERIOD_SLOTS.findIndex(p => p.time === time);
-    const times = PERIOD_SLOTS.slice(ti, ti + it.span).map(p => p.time);
-    if (times.length < it.span) return { state: "blocked", reason: "Needs two periods in a row here" };
-    for (let k = 1; k < it.span; k++) if (!isAdjacent(ti + k - 1, ti + k)) return { state: "blocked", reason: "Needs two periods in a row here" };
-
-    if (data.some(e => e.day === day && covered(e.time, e.span).some(t => times.includes(t))))
-      return { state: "blocked", reason: "This section already has a class here" };
-
-    const takenByOther = Object.entries(picks).some(([id, m]) =>
-      String(id) !== String(it.id) && m.day === day && covered(m.time, items.find(x => String(x.id) === String(id))?.span || 1).some(t => times.includes(t)));
-    if (takenByOther) return { state: "blocked", reason: "Already chosen for another class" };
-
-    const busy = facBusyAt(facOf(it), day, time, it.span);
-    if (busy) return { state: "faculty", reason: `${busy} is teaching another section then — click, then pick another faculty` };
-    return { state: "available", reason: "Free — click to place here" };
+    if (ti === -1 || ti + span > PERIOD_SLOTS.length) return false;
+    for (let k = 1; k < span; k++) {
+      if (!isAdjacent(ti + k - 1, ti + k)) return false;
+    }
+    const times = PERIOD_SLOTS.slice(ti, ti + span).map(p => p.time);
+    const occupied = data.some(e =>
+      e !== entry &&
+      e.day === day &&
+      covered(e.time, e.span).some(t => times.includes(t))
+    );
+    if (occupied) return false;
+    const selFacId = selections[conflictKey(c)];
+    const chosenFac = selFacId && facultyList.find(f => String(f.id || f._id) === String(selFacId));
+    const facNameToCheck = chosenFac ? chosenFac.name : c.facultyName;
+    if (isBusyElsewhere && isBusyElsewhere(facNameToCheck, day, time, span, chosenFac ? Number(chosenFac.id || chosenFac._id) : null)) {
+      return false;
+    }
+    if (isRoomBusy) {
+      const units = entry?.isBatchSplit ? [entry.batchA || {}, entry.batchB || {}] : [entry];
+      const roomClashes = units.some(u => {
+        const rid = u.room_id || u.roomId || defaultRoomId;
+        return rid && times.some(t => isRoomBusy(rid, day, t));
+      });
+      if (roomClashes) return false;
+    }
+    return true;
   };
 
-  const pick = (it, day, time) => setPicks(prev => {
-    const cur = prev[it.id];
-    if (cur && cur.day === day && cur.time === time) { const n = { ...prev }; delete n[it.id]; return n; }
-    return { ...prev, [it.id]: { day, time } };
-  });
-
-  const isReady = (it) => {
-    const p = picks[it.id];
-    return !!p && !facBusyAt(facOf(it), p.day, p.time, it.span);
-  };
-
-  const readyCount = items.filter(isReady).length;
-  const leftCount = items.length - readyCount;
-
-  const apply = () => {
-    const placements = items.filter(isReady).map(it => ({
-      id: it.id, subject: it.subject, facultyName: facOf(it), span: it.span, isCore: it.isCore,
-      isLabNamed: it.isLabNamed, day: picks[it.id].day, time: picks[it.id].time,
-    }));
-    onApply(placements);
-  };
+  const changeCount = Object.values(selections).filter(Boolean).length + Object.keys(moves).length;
 
   return (
     <div onClick={onClose} style={{
@@ -85,126 +80,153 @@ export default function UnplacedClassesModal({
     }}>
       <div onClick={e => e.stopPropagation()} style={{
         background: "rgba(255,255,255,0.08)", backdropFilter: "blur(30px)", WebkitBackdropFilter: "blur(30px)",
-        border: "1px solid rgba(245,158,11,0.35)", borderRadius: "16px", padding: "26px 24px",
+        border: "1px solid rgba(220,38,38,0.4)", borderRadius: "16px", padding: "26px 24px",
         width: "760px", maxWidth: "94vw", maxHeight: "88vh", display: "flex", flexDirection: "column",
         animation: "popIn 0.2s ease", boxShadow: "0 20px 60px rgba(0,0,0,0.5)",
       }}>
         <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "6px" }}>
-          <span style={{ fontSize: "20px" }}>{leftCount === 0 ? "✅" : "⚠️"}</span>
-          <div style={{ fontFamily: "Sora,sans-serif", fontSize: "16px", fontWeight: "700", color: leftCount === 0 ? "#34D399" : "#F59E0B" }}>
-            {leftCount === 0
-              ? `All ${items.length} class${items.length > 1 ? "es" : ""} ready to place`
-              : `${leftCount} of ${items.length} class${items.length > 1 ? "es" : ""} still need a slot`}
+          <span style={{ fontSize: "20px" }}>⚠️</span>
+          <div style={{ fontFamily: "Sora,sans-serif", fontSize: "16px", fontWeight: "700", color: "#F87171" }}>
+            Resolve {conflictDetails.length} Schedule Conflict{conflictDetails.length > 1 ? "s" : ""}
           </div>
         </div>
-        <div style={{ fontSize: "12px", color: "#94A3B8", marginBottom: "10px", fontFamily: "Sora,sans-serif" }}>
-          These classes couldn't be placed without a clash. Pick a free slot for each, change the faculty if needed, then Apply Changes.
-        </div>
-        <div style={{ display: "flex", gap: "16px", marginBottom: "12px", flexWrap: "wrap" }}>
-          {[
-            { label: "Free slot", color: "#10B981" },
-            { label: "Free, but faculty busy — pick another faculty", color: "#F59E0B" },
-            { label: "Selected", color: "#EAB308" },
-            { label: "Not possible", color: "#475569" },
-          ].map(i => (
-            <div key={i.label} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <div style={{ width: "8px", height: "8px", borderRadius: "2px", background: i.color }} />
-              <span style={{ fontSize: "10.5px", color: "#64748B", fontFamily: "Sora,sans-serif" }}>{i.label}</span>
-            </div>
-          ))}
+        <div style={{ fontSize: "12px", color: "#94A3B8", marginBottom: "14px", fontFamily: "Sora,sans-serif" }}>
+          Move a clashing class to an open period or reassign the faculty, then click Apply Resolutions.
         </div>
 
         <div style={{ overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "12px", paddingRight: "4px" }}>
-          {items.map(it => {
-            const p = picks[it.id];
-            const ready = isReady(it);
-            const facName = facOf(it);
-            const facKnown = facultyList.some(f => f.name === facName);
+          {conflictDetails.map((c, idx) => {
+            const key = conflictKey(c);
+            const entry = findEntry(c);
+            const mv = moves[key];
+            const selFacId = selections[key] || "";
+            const isFacultyMatch = facultyList.some(f => f.name === c.facultyName);
+            const span = entry?.span || 1;
+            const currentDay = mv ? mv.day : c.day;
+            const currentTime = mv ? mv.time : c.time;
+
             return (
-              <div key={it.id} style={{
-                background: ready ? "rgba(16,185,129,0.06)" : "rgba(245,158,11,0.06)",
-                border: ready ? "1px solid rgba(16,185,129,0.25)" : "1px solid rgba(245,158,11,0.25)",
-                borderRadius: "10px", padding: "12px 14px", transition: "background 0.2s, border-color 0.2s",
+              <div key={`${key}-${idx}`} style={{
+                background: (mv || selFacId) ? "rgba(16,185,129,0.06)" : "rgba(220,38,38,0.06)",
+                border: (mv || selFacId) ? "1px solid rgba(16,185,129,0.28)" : "1px solid rgba(220,38,38,0.28)",
+                borderRadius: "10px", padding: "12px 14px",
               }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px", flexWrap: "wrap", gap: "6px" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <span style={{ fontSize: "12px", fontWeight: "700", color: "#818CF8", fontFamily: "'JetBrains Mono',monospace" }}>{it.subject}</span>
-                    <span style={{ fontSize: "11px", color: "#EAB308", fontFamily: "'JetBrains Mono',monospace" }}>{it.span === 2 ? "2 periods in a row" : "1 period"}</span>
-                    <span style={{ fontSize: "11px", color: "#94A3B8", fontFamily: "Sora,sans-serif" }}>· {it.facultyName || "no faculty"}</span>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+                  <div>
+                    <span style={{ fontSize: "12px", fontWeight: "700", color: "#F0EDE8", fontFamily: "Sora,sans-serif" }}>
+                      {entry?.isBatchSplit ? `${entry.batchA?.subject}/${entry.batchB?.subject}` : (entry?.subject || "Scheduled Class")}
+                    </span>
+                    <span style={{ fontSize: "11px", color: "#F87171", marginLeft: "8px", fontFamily: "'JetBrains Mono',monospace" }}>
+                      {c.day} · {c.time} · {c.facultyName}
+                    </span>
                   </div>
-                  <span style={{ fontSize: "10px", color: ready ? "#34D399" : "#F59E0B", fontFamily: "'JetBrains Mono',monospace" }}>
-                    {ready ? `✓ ${p.day} · ${p.time}` : p ? "faculty busy — change faculty below" : "pick a slot"}
-                  </span>
+                  <div style={{ fontSize: "10.5px", color: "#94A3B8", fontFamily: "'JetBrains Mono',monospace" }}>
+                    {(c.sectionLabels || []).join(" vs ")}
+                  </div>
                 </div>
 
-                <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: "3px", tableLayout: "fixed" }}>
-                  <thead>
-                    <tr>
-                      <th style={{ width: "40px" }} />
-                      {PERIOD_SLOTS.map(ps => (
-                        <th key={ps.time} style={{ padding: "2px 0" }}>
-                          <div style={{ fontSize: "8.5px", color: "#64748B", fontFamily: "'JetBrains Mono',monospace", fontWeight: "600" }}>{startOf(ps.time)}</div>
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {DAYS.map(day => (
-                      <tr key={day}>
-                        <td style={{ fontSize: "10px", color: "#64748B", fontWeight: "700", letterSpacing: "0.5px" }}>{day.slice(0, 3).toUpperCase()}</td>
-                        {PERIOD_SLOTS.map(ps => {
-                          const { state, reason } = cellStatus(it, day, ps.time);
-                          const chosen = p && p.day === day && p.time === ps.time;
-                          const clickable = state === "available" || state === "faculty";
-                          let bg = "rgba(255,255,255,0.015)", border = "1px solid rgba(255,255,255,0.05)", color = "#475569", mark = "·";
-                          if (chosen) { bg = "#EAB308"; border = "1px solid #EAB308"; color = "#0A0C12"; mark = "✓"; }
-                          else if (state === "available") { bg = "rgba(16,185,129,0.08)"; border = "1px solid rgba(16,185,129,0.35)"; color = "#34D399"; mark = ""; }
-                          else if (state === "faculty") { bg = "rgba(245,158,11,0.08)"; border = "1px solid rgba(245,158,11,0.35)"; color = "#F59E0B"; mark = ""; }
-                          return (
-                            <td key={ps.time} onClick={() => clickable && pick(it, day, ps.time)} title={reason}
-                              style={{ height: "30px", borderRadius: "6px", background: bg, border, cursor: clickable ? "pointer" : "not-allowed", textAlign: "center", verticalAlign: "middle", transition: "all 0.15s" }}>
-                              <span style={{ color, fontSize: "12px", fontWeight: chosen ? "700" : "400" }}>{mark}</span>
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                {entry && (
+                  <div style={{ marginBottom: "10px" }}>
+                    <div style={{ fontSize: "10.5px", color: "#64748B", marginBottom: "6px", fontFamily: "Sora,sans-serif" }}>
+                      Move to another free slot ({span === 2 ? "2 adjacent periods" : "1 period"}):
+                    </div>
+                    <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: "3px", tableLayout: "fixed" }}>
+                      <thead>
+                        <tr>
+                          <th style={{ width: "40px" }} />
+                          {PERIOD_SLOTS.map(ps => (
+                            <th key={ps.time} style={{ padding: "2px 0" }}>
+                              <div style={{ fontSize: "8.5px", color: "#64748B", fontFamily: "'JetBrains Mono',monospace", fontWeight: "600" }}>{startOf(ps.time)}</div>
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {DAYS.map(day => (
+                          <tr key={day}>
+                            <td style={{ fontSize: "10px", color: "#64748B", fontWeight: "700" }}>{day.slice(0, 3).toUpperCase()}</td>
+                            {PERIOD_SLOTS.map(ps => {
+                              const free = canMoveTo(c, entry, day, ps.time);
+                              const chosen = mv && mv.day === day && mv.time === ps.time;
+                              return (
+                                <td key={ps.time}
+                                  onClick={() => {
+                                    if (!free) return;
+                                    setMoves(prev => {
+                                      if (prev[key]?.day === day && prev[key]?.time === ps.time) {
+                                        const next = { ...prev };
+                                        delete next[key];
+                                        return next;
+                                      }
+                                      return { ...prev, [key]: { day, time: ps.time } };
+                                    });
+                                  }}
+                                  title={chosen ? "Selected new slot" : free ? `Move to ${day} ${ps.time}` : "Unavailable"}
+                                  style={{
+                                    height: "26px", borderRadius: "5px", textAlign: "center", fontSize: "11px",
+                                    cursor: free ? "pointer" : "not-allowed",
+                                    background: chosen ? "#EAB308" : free ? "rgba(16,185,129,0.1)" : "rgba(255,255,255,0.02)",
+                                    border: chosen ? "1px solid #EAB308" : free ? "1px solid rgba(16,185,129,0.35)" : "1px solid rgba(255,255,255,0.05)",
+                                    color: chosen ? "#0A0C12" : free ? "#34D399" : "#475569",
+                                    fontWeight: chosen ? "700" : "400",
+                                  }}>
+                                  {chosen ? "✓" : free ? "" : "·"}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
 
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", marginTop: "10px" }}>
-                  <span style={{ fontSize: "11px", color: "#64748B", minWidth: "110px" }}>Faculty:</span>
-                  <select
-                    value={facName}
-                    onChange={e => setFacs(prev => ({ ...prev, [it.id]: e.target.value }))}
-                    style={{ flex: 1, padding: "6px 10px", borderRadius: "7px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", fontSize: "12px", outline: "none", fontFamily: "Sora,sans-serif" }}
-                  >
-                    {!facKnown && <option value={facName}>{facName || "— none —"}</option>}
-                    {facultyList.map(f => {
-                      const busy = p ? !!facBusyAt(f.name, p.day, p.time, it.span) : false;
-                      return (
-                        <option key={String(f.id || f._id)} value={f.name} disabled={busy && f.name !== facName}>
-                          {f.name}{busy ? " (busy at this time)" : ""}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+                {isFacultyMatch && (
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                    <span style={{ fontSize: "11px", color: "#64748B", minWidth: "120px" }}>Reassign faculty:</span>
+                    <select
+                      value={selFacId}
+                      onChange={e => setSelections(prev => ({ ...prev, [key]: e.target.value }))}
+                      style={{
+                        flex: 1, padding: "6px 10px", borderRadius: "7px",
+                        background: "rgba(255,255,255,0.05)", border: "1px solid rgba(234,179,8,0.3)",
+                        color: "#EAB308", fontSize: "12px", outline: "none", fontFamily: "Sora,sans-serif",
+                      }}
+                    >
+                      <option value="">Keep current ({c.facultyName})</option>
+                      {facultyList.map(f => {
+                        const fid = String(f.id || f._id);
+                        const busy = isBusyElsewhere ? isBusyElsewhere(f.name, currentDay, currentTime, span, Number(fid)) : false;
+                        return (
+                          <option key={fid} value={fid} disabled={busy} style={{ background: "#0F172A" }}>
+                            {f.name}{busy ? " (busy at slot)" : ""}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
 
         <div style={{ display: "flex", gap: "10px", marginTop: "18px" }}>
-          <button onClick={apply} disabled={readyCount === 0} style={{
-            flex: 1, padding: "10px", background: "linear-gradient(135deg,#10B981,#059669)", color: "#fff", border: "none",
-            borderRadius: "8px", cursor: readyCount === 0 ? "not-allowed" : "pointer", opacity: readyCount === 0 ? 0.5 : 1,
-            fontWeight: "700", fontSize: "13px", fontFamily: "Sora,sans-serif",
-          }}>✓ Apply Changes{readyCount > 0 ? ` (${readyCount})` : ""}</button>
+          <button
+            onClick={() => onApply && onApply(selections, moves)}
+            disabled={changeCount === 0}
+            style={{
+              flex: 1, padding: "10px", background: "linear-gradient(135deg,#10B981,#059669)", color: "#fff",
+              border: "none", borderRadius: "8px", cursor: changeCount === 0 ? "not-allowed" : "pointer",
+              opacity: changeCount === 0 ? 0.5 : 1, fontWeight: "700", fontSize: "13px", fontFamily: "Sora,sans-serif",
+            }}
+          >
+            ✓ Apply Resolutions{changeCount > 0 ? ` (${changeCount})` : ""}
+          </button>
           {onRegenerate && (
             <button onClick={onRegenerate} style={{ padding: "10px 16px", background: "rgba(234,179,8,0.1)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}>⚡ Regenerate</button>
           )}
-          <button onClick={onClose} style={{ padding: "10px 16px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#94A3B8", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}>Ignore</button>
+          <button onClick={onClose} style={{ padding: "10px 16px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#94A3B8", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}>Close</button>
         </div>
       </div>
     </div>

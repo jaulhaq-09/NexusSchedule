@@ -46,6 +46,7 @@ function TopBar() {
 
   const handleLogout = () => {
     localStorage.removeItem("token");
+    localStorage.removeItem("role");
     localStorage.removeItem("userRole");
     localStorage.removeItem("user");
     localStorage.removeItem("isAuthenticated");
@@ -193,8 +194,10 @@ function AdminOnly({ children }) {
   return localStorage.getItem("userRole") === "admin" ? children : <Navigate to="/dashboard" replace />;
 }
 
-function CoordinatorOnly({ children }) {
-  return localStorage.getItem("userRole") === "coordinator" ? children : <Navigate to="/dashboard" replace />;
+function EditorOnly({ children }) {
+  return ["admin", "coordinator"].includes(localStorage.getItem("userRole"))
+    ? children
+    : <Navigate to="/dashboard" replace />;
 }
 
 function App() {
@@ -205,18 +208,18 @@ function App() {
         <Route path="/" element={<Home />} />  {/* ← Keep only this */}
         <Route path="/login" element={<Login />} />
 
-        {/* Protected routes - Admin only with sidebar */}
+        {/* Protected routes - Admin & Coordinator with sidebar */}
         <Route element={<ProtectedLayout />}>
-          <Route path="/structure" element={<CoordinatorOnly><Structure /></CoordinatorOnly>} />
-          <Route path="/timetable" element={<CoordinatorOnly><Timetable /></CoordinatorOnly>} />
-          <Route path="/faculty-timetable" element={<CoordinatorOnly><FacultyTimetable /></CoordinatorOnly>} />
-          <Route path="/faculty" element={<CoordinatorOnly><Faculty /></CoordinatorOnly>} />
-          <Route path="/subjects" element={<CoordinatorOnly><Subjects /></CoordinatorOnly>} />
-          <Route path="/labs" element={<CoordinatorOnly><Labs /></CoordinatorOnly>} />
-          <Route path="/rooms" element={<CoordinatorOnly><Rooms /></CoordinatorOnly>} />
-          <Route path="/sections" element={<CoordinatorOnly><Sections /></CoordinatorOnly>} />
+          <Route path="/structure" element={<AdminOnly><Structure /></AdminOnly>} />
+          <Route path="/timetable" element={<EditorOnly><Timetable /></EditorOnly>} />
+          <Route path="/faculty-timetable" element={<EditorOnly><FacultyTimetable /></EditorOnly>} />
+          <Route path="/faculty" element={<EditorOnly><Faculty /></EditorOnly>} />
+          <Route path="/subjects" element={<EditorOnly><Subjects /></EditorOnly>} />
+          <Route path="/labs" element={<EditorOnly><Labs /></EditorOnly>} />
+          <Route path="/rooms" element={<EditorOnly><Rooms /></EditorOnly>} />
+          <Route path="/sections" element={<EditorOnly><Sections /></EditorOnly>} />
           <Route path="/admin" element={<AdminOnly><Admin /></AdminOnly>} />
-          <Route path="/additional-timetable" element={<CoordinatorOnly><AdditionalTimetable /></CoordinatorOnly>} />
+          <Route path="/additional-timetable" element={<EditorOnly><AdditionalTimetable /></EditorOnly>} />
         </Route>
 
         {/* Any authenticated role - Admin, Faculty, or User */}

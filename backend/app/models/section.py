@@ -7,6 +7,7 @@ class Section(Base):
     __tablename__ = "sections"
 
     id           = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=False, default=9, index=True)
     section_name = Column(String, nullable=False)
     semester     = Column(Integer, nullable=False)
     cluster      = Column(Integer, default=1, nullable=False)

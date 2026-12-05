@@ -9,6 +9,7 @@ class SubjectCreate(BaseModel):
     course_category: Optional[str] = None       # ASC, IPCC, PCC, PCCL, HSMC, AEC, PW, SL, NCMC
     semester:        Optional[int] = None       # 1-8
     department_id:   Optional[int] = None       # None / 0 = common to all departments
+    cluster:         Optional[int] = None       # None = shared across clusters in department
 
 
 class SubjectUpdate(BaseModel):
@@ -18,6 +19,8 @@ class SubjectUpdate(BaseModel):
     subject_type:    Optional[str] = None
     course_category: Optional[str] = None
     semester:        Optional[int] = None
+    department_id:   Optional[int] = None
+    cluster:         Optional[int] = None
 
 
 class SubjectOut(BaseModel):
@@ -30,6 +33,7 @@ class SubjectOut(BaseModel):
     course_category: Optional[str] = None
     semester:        Optional[int] = None
     department_id:   Optional[int] = None
+    cluster:         Optional[int] = None
 
     class Config:
         from_attributes = True

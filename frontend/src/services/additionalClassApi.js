@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_BASE_URL = 'http://localhost:8000/api';
+const API_BASE_URL = `${(import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '')}/api`;
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -19,7 +19,12 @@ api.interceptors.response.use(
   (res) => res,
   (error) => {
     if (error.response && error.response.status === 401) {
-      localStorage.clear();
+      localStorage.removeItem('token');
+      localStorage.removeItem('role');
+      localStorage.removeItem('userRole');
+      localStorage.removeItem('user');
+      localStorage.removeItem('isAuthenticated');
+      localStorage.removeItem('userEmail');
       window.location.href = '/login';
     }
     return Promise.reject(error);
@@ -56,6 +61,16 @@ export const additionalClassAPI = {
       return response;
     } catch (error) {
       console.error('Create additional class error:', error);
+      throw error;
+    }
+  },
+
+  // Create all selected additional-class slots in one validated transaction.
+  createMany: async (data) => {
+    try {
+      return await api.post('/additional-classes/bulk', data);
+    } catch (error) {
+      console.error('Create additional classes error:', error);
       throw error;
     }
   },

@@ -28,11 +28,17 @@ export default function Sections() {
   const [errors, setErrors] = useState({});
   const [toast, setToast] = useState(null);
   const [search, setSearch] = useState("");
+  const [filterDept, setFilterDept] = useState("");
+  const [filterCluster, setFilterCluster] = useState("");
   const [deleteModal, setDeleteModal] = useState(null);
-  const isAdmin = localStorage.getItem("userRole") === "coordinator"; // coordinators manage their own dept+cluster data
   const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const role = me.role || localStorage.getItem("userRole");
+  const isAdmin = role === "admin";
+  const isCoordinator = role === "coordinator";
+  const canManage = isAdmin || isCoordinator;
+  const canEditSection = s => isAdmin || (isCoordinator && String(s.department_id) === String(me.department_id) && Number(s.cluster ?? 1) === Number(me.cluster ?? 1));
   const [editingCell, setEditingCellRaw] = useState(null); // { id, field }
-  const setEditingCell = (v) => { if (isAdmin) setEditingCellRaw(v); };
+  const setEditingCell = (v) => { if (canManage) setEditingCellRaw(v); };
   const [editValue, setEditValue] = useState("");
   const [groupBy, setGroupBy] = useState("cluster"); // "cluster" | "semester" | "none"
   const [showOCR, setShowOCR] = useState(false);
@@ -77,7 +83,7 @@ export default function Sections() {
         department_id: Number(deptId),
       });
       setSections(p => [...p, r.data]);
-      setName(""); setSemester(""); setCluster("1"); setErrors({});
+      setName(""); setSemester(""); setErrors({});
       showToast(`Section "${name}" added`);
     } catch (err) { showToast(err.response?.data?.detail || "Failed to add", "error"); }
   };
@@ -121,11 +127,15 @@ export default function Sections() {
     } catch (err) { showToast(err.response?.data?.detail || "Delete failed", "error"); setDeleteModal(null); }
   };
 
-  const filtered = sections.filter(s =>
-    s.section_name?.toLowerCase().includes(search.toLowerCase()) ||
-    String(s.semester).includes(search) ||
-    String(s.cluster).includes(search)
-  );
+  const filtered = sections.filter(s => {
+    if (isAdmin && filterDept && String(s.department_id ?? "") !== String(filterDept)) return false;
+    if (isAdmin && filterCluster && String(s.cluster ?? 1) !== String(filterCluster)) return false;
+    return (
+      s.section_name?.toLowerCase().includes(search.toLowerCase()) ||
+      String(s.semester).includes(search) ||
+      String(s.cluster).includes(search)
+    );
+  });
 
   // Group sections for display
   const grouped = () => {
@@ -247,7 +257,7 @@ export default function Sections() {
             <h1>Section Management</h1>
             <p style={{ margin: 0 }}>Manage sections · {sections.length} total</p>
           </div>
-          <div style={{ display: isAdmin ? "flex" : "none", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div style={{ display: canManage ? "flex" : "none", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <button
               onClick={() => setShowOCR(true)}
               style={{
@@ -287,7 +297,7 @@ export default function Sections() {
         </div>
 
         {/* Add Section Form */}
-        <div className="gc" style={{ display: isAdmin ? undefined : "none" }}>
+        <div className="gc" style={{ display: canManage ? undefined : "none" }}>
           <div className="ct">Add New Section</div>
           <div className="fg">
             <div className="fw">
@@ -298,7 +308,7 @@ export default function Sections() {
             </div>
             <div className="fw">
               <label className="fl">Department</label>
-              <select className={`fi fi-sel${errors.dept ? " err" : ""}`} disabled value={deptId}
+              <select className={`fi fi-sel${errors.dept ? " err" : ""}`} disabled={!isAdmin} value={deptId}
                 onChange={e => { setDeptId(e.target.value); setErrors({}); }}>
                 <option value="">— Select —</option>
                 {departments.map(d => <option key={d.id} value={d.id}>{d.code} — {d.name}</option>)}
@@ -310,7 +320,7 @@ export default function Sections() {
               <input
                 className={`fi${errors.cluster ? " err" : ""}`}
                 placeholder="e.g. 1, 6, 10..."
-                type="number" min="1" disabled
+                type="number" min="1" disabled={!isAdmin}
                 value={cluster}
                 onChange={e => { setCluster(e.target.value); setErrors({}); }}
               />
@@ -342,6 +352,20 @@ export default function Sections() {
               <div style={{ fontSize: "11px", color: "#64748B", marginTop: "3px" }}>💡 Click any cell to edit inline</div>
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              {isAdmin && (
+                <>
+                  <select className="grp-sel" value={filterDept} onChange={e => setFilterDept(e.target.value)}>
+                    <option value="">All Departments</option>
+                    {departments.map(d => <option key={d.id} value={String(d.id)}>{d.code} — {d.name}</option>)}
+                  </select>
+                  <select className="grp-sel" value={filterCluster} onChange={e => setFilterCluster(e.target.value)}>
+                    <option value="">All Clusters</option>
+                    {[...new Set(sections.map(s => s.cluster ?? 1))].sort((a, b) => a - b).map(c => (
+                      <option key={c} value={String(c)}>Cluster {c}</option>
+                    ))}
+                  </select>
+                </>
+              )}
               <select className="grp-sel" value={groupBy} onChange={e => setGroupBy(e.target.value)}>
                 <option value="cluster">Group by Cluster</option>
                 <option value="semester">Group by Semester</option>
@@ -396,7 +420,7 @@ export default function Sections() {
                             <td className="rn">{i + 1}</td>
 
                             {/* Section Name — click to edit */}
-                            <td onClick={() => { setEditingCell({ id: s.id, field: "name" }); setEditValue(s.section_name); }}>
+                            <td onClick={() => { if (canEditSection(s)) { setEditingCell({ id: s.id, field: "name" }); setEditValue(s.section_name); } }}>
                               {editingCell?.id === s.id && editingCell?.field === "name" ? (
                                 <input
                                   autoFocus className="edit-input"
@@ -417,7 +441,7 @@ export default function Sections() {
                             </td>
 
                             {/* Department — click to edit */}
-                            <td onClick={() => { setEditValue(String(s.department_id ?? "")); }}>
+                            <td onClick={() => { if (isAdmin) { setEditingCell({ id: s.id, field: "dept" }); setEditValue(String(s.department_id ?? "")); } }}>
                               {editingCell?.id === s.id && editingCell?.field === "dept" ? (
                                 <select autoFocus className="edit-sel" value={editValue}
                                   onChange={e => saveInlineEdit(s.id, "dept", e.target.value)}
@@ -433,7 +457,7 @@ export default function Sections() {
                             </td>
 
                             {/* Cluster — click to edit */}
-                            <td onClick={() => { setEditValue(String(s.cluster ?? 1)); }}>
+                            <td onClick={() => { if (isAdmin) { setEditingCell({ id: s.id, field: "cluster" }); setEditValue(String(s.cluster ?? 1)); } }}>
                               {editingCell?.id === s.id && editingCell?.field === "cluster" ? (
                                 <input
                                   autoFocus className="edit-input" type="number" min="1" style={{ width: "80px" }}
@@ -450,7 +474,7 @@ export default function Sections() {
                             </td>
 
                             {/* Semester — click to edit */}
-                            <td onClick={() => { setEditingCell({ id: s.id, field: "semester" }); setEditValue(String(s.semester)); }}>
+                            <td onClick={() => { if (canEditSection(s)) { setEditingCell({ id: s.id, field: "semester" }); setEditValue(String(s.semester)); } }}>
                               {editingCell?.id === s.id && editingCell?.field === "semester" ? (
                                 <select
                                   autoFocus className="edit-sel"
@@ -468,7 +492,7 @@ export default function Sections() {
                             {/* Actions — Delete only */}
                             <td>
                               <div className="acts">
-                                <button className="bd" style={{ display: isAdmin ? undefined : "none" }} onClick={() => setDeleteModal(s)}>Delete</button>
+                                <button className="bd" style={{ display: canEditSection(s) ? undefined : "none" }} onClick={() => setDeleteModal(s)}>Delete</button>
                               </div>
                             </td>
                           </tr>

@@ -167,9 +167,7 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
   const [defaultCluster, setDefaultCluster] = useState(me.cluster != null ? String(me.cluster) : "");
 
   useEffect(() => {
-    if (target === "faculty" || target === "subjects") {
-      getDepartments().then(r => setDepartments(r.data || [])).catch(() => {});
-    }
+    getDepartments().then(r => setDepartments(r.data || [])).catch(() => {});
   }, [target]);
 
   const upload = useCallback(async (file) => {
@@ -297,6 +295,7 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
         ...r,
         cluster:  r.cluster  || (globalMeta?.cluster)  || 1,
         semester: r.semester || (globalMeta?.semester) || 1,
+        department_id: defaultDept ? Number(defaultDept) : null,
       }));
     }
 
@@ -308,10 +307,11 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
       }));
     }
 
-    if (target === "subjects") {
+    if (target === "subjects" || target === "labs" || target === "rooms") {
       payload = sanitized.map(r => ({
         ...r,
         department_id: defaultDept ? Number(defaultDept) : null,
+        cluster: defaultDept && defaultCluster ? Number(defaultCluster) : null,
       }));
     }
 
@@ -575,7 +575,7 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
                 )}
               </div>
 
-              {(target === "faculty" || target === "subjects") && (
+              {(target === "faculty" || target === "subjects" || target === "rooms" || target === "labs" || target === "sections") && (
                 <div style={{
                   display: "flex", gap: "14px", alignItems: "flex-end", flexWrap: "wrap",
                   padding: "14px 18px", marginBottom: "16px", borderRadius: "10px",
@@ -589,24 +589,28 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
                       onChange={e => setDefaultDept(e.target.value)}
                       style={{ width: "100%", padding: "8px 10px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "6px", color: "#F0EDE8", fontSize: "13px", fontFamily: "Sora, sans-serif" }}
                     >
-                      <option value="" style={{ background: "#0F172A" }}>{target === "faculty" ? "— Select department —" : "— Common (all departments) —"}</option>
+                      <option value="" style={{ background: "#0F172A" }}>{(target === "faculty" || target === "sections") ? "— Select department —" : "— Shared across departments —"}</option>
                       {departments.map(d => <option key={d.id} value={d.id} style={{ background: "#0F172A" }}>{d.code} — {d.name}</option>)}
                     </select>
                   </div>
-                  <div style={{ width: "140px", display: target === "faculty" ? "block" : "none" }}>
-                    <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "6px" }}>Cluster *</div>
+                  <div style={{ width: "160px", display: (target === "faculty" || target === "subjects" || target === "labs" || target === "rooms") ? "block" : "none" }}>
+                    <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "6px" }}>
+                      {target === "faculty" ? "Cluster *" : "Cluster"}
+                    </div>
                     <input
                       type="number" min="1" value={defaultCluster}
-                      disabled={me.cluster != null}
+                      disabled={me.cluster != null || (target !== "faculty" && !defaultDept)}
                       onChange={e => setDefaultCluster(e.target.value)}
-                      placeholder="e.g. 1"
+                      placeholder={target === "faculty" ? "e.g. 1" : "All / e.g. 1"}
                       style={{ width: "100%", padding: "8px 10px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "6px", color: "#F0EDE8", fontSize: "13px", boxSizing: "border-box", fontFamily: "Sora, sans-serif" }}
                     />
                   </div>
                   <div style={{ fontSize: "11px", color: "#64748B", flexBasis: "100%" }}>
                     {target === "faculty"
                       ? "Required before import. You can change an individual faculty's department or cluster afterwards on the Faculty page."
-                      : "Leave blank for subjects shared by every department (like Maths). You can change a subject's department afterwards on the Subjects page."}
+                      : target === "sections"
+                        ? "Required before import. Each section must belong to a department."
+                        : "Leave blank only for items shared across all departments."}
                   </div>
                 </div>
               )}
@@ -755,7 +759,7 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
               <button
                 className="ocr-btn"
                 onClick={doImport}
-                disabled={records.length === 0 || (target === "faculty" && (!defaultDept || !defaultCluster))}
+                disabled={records.length === 0 || (target === "faculty" && (!defaultDept || !defaultCluster)) || (target === "sections" && !defaultDept)}
                 style={{
                   padding: "10px 24px",
                   background: records.length === 0 ? "rgba(234,179,8,0.3)" : "#EAB308",

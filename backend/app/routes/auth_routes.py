@@ -45,6 +45,7 @@ from app.models.user import User
 from app.models.faculty import Faculty
 from app.models.saved_timetable import SavedTimetable
 from app.models.section import Section
+from app.models.department import Department
 from app.schemas.user import UserCreate, UserLogin, UserOut
 from app.config import SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
 from pydantic import BaseModel
@@ -114,6 +115,14 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     user = db.query(User).filter(User.email == email.strip().lower()).first()
     if not user or not user.is_active:
         raise exc
+    if user.role != "admin" and user.department_id is not None:
+        department = db.query(Department).filter(
+            Department.id == user.department_id,
+            Department.workspace_id == user.workspace_id,
+            Department.is_active.is_(True),
+        ).first()
+        if not department:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This department is inactive")
     return user
 
 
@@ -126,12 +135,25 @@ def require_editor(current_user: User = Depends(get_current_user)):
     """Admin (college-wide) or cluster coordinator."""
     if current_user.role not in ("admin", "coordinator"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Editor access required")
+    if current_user.role == "coordinator" and (
+        current_user.department_id is None or current_user.cluster is None
+    ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Coordinator account has no department/cluster scope")
     return current_user
 
 
-def in_scope(user: User, department_id, cluster) -> bool:
-    """True if this user may touch data of the given department/cluster.
-    A user with no department/cluster set is not limited on that level."""
+def in_scope(user: User, department_id, cluster, workspace_id=None) -> bool:
+    """Check the authenticated user's tenant and department/cluster scope.
+
+    Admins are institution-wide within their own workspace. Missing department
+    membership never grants broad access to a non-admin account.
+    """
+    if workspace_id is not None and workspace_id != user.workspace_id:
+        return False
+    if user.role == "admin":
+        return True
+    if user.department_id is None:
+        return False
     if user.department_id is not None and department_id != user.department_id:
         return False
     if user.cluster is not None and cluster != user.cluster:
@@ -160,6 +182,15 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
         raise HTTPException(401, "Invalid email or password")
 
     _LOGIN_FAILS.pop(email, None)
+
+    if user.role != "admin" and user.department_id is not None:
+        department = db.query(Department).filter(
+            Department.id == user.department_id,
+            Department.workspace_id == user.workspace_id,
+            Department.is_active.is_(True),
+        ).first()
+        if not department:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This department is inactive. Contact your administrator.")
 
     return {
         "access_token": _make_token(user.email),
@@ -200,7 +231,7 @@ def change_password(data: PasswordChange, db: Session = Depends(get_db), current
 # ── GET /auth/users (admin only) ────────────────────────────────
 @router.get("/users")
 def list_users(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
-    users = db.query(User).order_by(User.created_at.desc()).all()
+    users = db.query(User).filter(User.workspace_id == _admin.workspace_id).order_by(User.created_at.desc()).all()
     return [u.to_dict() for u in users]
 
 # ── POST /auth/users (admin creates a user/admin/faculty) ──────
@@ -212,12 +243,50 @@ def create_user(data: UserCreate, db: Session = Depends(get_db), _admin: User = 
         raise HTTPException(400, "Email already registered")
 
     role = data.role if data.role in ("admin", "faculty", "coordinator", "user") else "user"
+    department_id = data.department_id
+    cluster = data.cluster
+    faculty = None
+    if role == "faculty":
+        if data.faculty_id is None:
+            raise HTTPException(400, "A faculty account must be linked to a faculty record")
+        faculty = db.query(Faculty).filter(
+            Faculty.id == data.faculty_id,
+            Faculty.workspace_id == _admin.workspace_id,
+        ).first()
+        if not faculty:
+            raise HTTPException(400, "Faculty record is outside your workspace")
+        if db.query(User.id).filter(User.workspace_id == _admin.workspace_id, User.faculty_id == faculty.id).first():
+            raise HTTPException(409, "This faculty already has a login")
+        department_id, cluster = faculty.department_id, faculty.cluster
+    elif role == "coordinator":
+        if department_id is None or cluster is None or cluster < 1:
+            raise HTTPException(400, "A coordinator needs a department and a positive cluster number")
+        department = db.query(Department).filter(
+            Department.id == department_id,
+            Department.workspace_id == _admin.workspace_id,
+            Department.is_active.is_(True),
+        ).first()
+        if not department:
+            raise HTTPException(400, "Department is outside your workspace or inactive")
+        clash = db.query(User).filter(
+            User.workspace_id == _admin.workspace_id,
+            User.role == "coordinator", User.is_active.is_(True),
+            User.department_id == department_id, User.cluster == cluster,
+        ).first()
+        if clash:
+            raise HTTPException(400, f"{clash.name} is already coordinator for this department and cluster")
+    else:
+        department_id = None
+        cluster = None
 
     new_user = User(
         name=data.name or email.split("@")[0],
         email=email,
         role=role,
-        faculty_id=data.faculty_id if role == "faculty" else None,
+        faculty_id=faculty.id if faculty else None,
+        workspace_id=_admin.workspace_id,
+        department_id=department_id,
+        cluster=cluster,
     )
     new_user.set_password(data.password)
     new_user.must_change_password = True
@@ -236,7 +305,10 @@ class FacultyAccountCreate(BaseModel):
 @router.post("/users/from-faculty")
 def create_user_from_faculty(data: FacultyAccountCreate, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     import secrets
-    fac = db.query(Faculty).filter(Faculty.id == data.faculty_id).first()
+    fac = db.query(Faculty).filter(
+        Faculty.id == data.faculty_id,
+        Faculty.workspace_id == _admin.workspace_id,
+    ).first()
     if not fac:
         raise HTTPException(404, "Faculty not found")
 
@@ -254,7 +326,7 @@ def create_user_from_faculty(data: FacultyAccountCreate, db: Session = Depends(g
         raise HTTPException(400, "Password must be at least 6 characters")
 
     new_user = User(name=fac.name, email=email, role="faculty", faculty_id=fac.id,
-                    department_id=fac.department_id, cluster=fac.cluster)
+                    workspace_id=_admin.workspace_id, department_id=fac.department_id, cluster=fac.cluster)
     new_user.set_password(pw)
     new_user.must_change_password = True
     db.add(new_user)
@@ -274,17 +346,57 @@ def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_d
         raise HTTPException(400, "You cannot remove your own admin role")
 
 
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id, User.workspace_id == _admin.workspace_id).first()
     if not target:
         raise HTTPException(404, "User not found")
 
-    if data.role == "coordinator" and (not data.department_id or not data.cluster):
+    if data.role == "coordinator" and (data.department_id is None or data.cluster is None or data.cluster < 1):
         raise HTTPException(400, "A coordinator needs a department and a cluster")
 
+    department = None
+    if data.department_id is not None:
+        department = db.query(Department).filter(
+            Department.id == data.department_id,
+            Department.workspace_id == _admin.workspace_id,
+            Department.is_active.is_(True),
+        ).first()
+        if not department:
+            raise HTTPException(400, "Department is outside your workspace or inactive")
+    faculty = None
+    if data.faculty_id is not None:
+        faculty = db.query(Faculty).filter(
+            Faculty.id == data.faculty_id,
+            Faculty.workspace_id == _admin.workspace_id,
+        ).first()
+        if not faculty:
+            raise HTTPException(400, "Faculty record is outside your workspace")
+    if data.role == "faculty":
+        if faculty is None:
+            raise HTTPException(400, "A faculty role must be linked to a faculty record")
+        if db.query(User.id).filter(
+            User.workspace_id == _admin.workspace_id,
+            User.faculty_id == faculty.id,
+            User.id != user_id,
+        ).first():
+            raise HTTPException(409, "This faculty already has a login")
+
+    if data.role == "coordinator":
+        clash = db.query(User).filter(
+            User.workspace_id == _admin.workspace_id,
+            User.role == "coordinator", User.is_active.is_(True),
+            User.department_id == data.department_id, User.cluster == data.cluster,
+            User.id != user_id,
+        ).first()
+        if clash:
+            raise HTTPException(400, f"{clash.name} is already coordinator for this department and cluster")
+
     target.role = data.role
-    if data.role == "coordinator" or (data.role == "faculty" and data.department_id):
+    if data.role == "coordinator":
         target.department_id = data.department_id
         target.cluster = data.cluster
+    elif data.role == "faculty":
+        target.department_id = faculty.department_id if faculty else data.department_id
+        target.cluster = faculty.cluster if faculty else data.cluster
     elif data.role in ("admin", "user"):
         # admins are college-wide: never keep a leftover department/cluster scope
         target.department_id = None
@@ -304,7 +416,7 @@ def update_user_status(user_id: int, data: StatusUpdate, db: Session = Depends(g
     if user_id == _admin.id and not data.is_active:
         raise HTTPException(400, "You cannot deactivate your own account")
 
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id, User.workspace_id == _admin.workspace_id).first()
     if not target:
         raise HTTPException(404, "User not found")
 
@@ -321,7 +433,7 @@ def update_user_profile(user_id: int, data: ProfileUpdate, db: Session = Depends
     if not name:
         raise HTTPException(400, "Name cannot be empty")
 
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id, User.workspace_id == _admin.workspace_id).first()
     if not target:
         raise HTTPException(404, "User not found")
 
@@ -342,7 +454,7 @@ def reset_user_password(user_id: int, data: PasswordReset, db: Session = Depends
     if len(pw) < 6:
         raise HTTPException(400, "Password must be at least 6 characters")
 
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id, User.workspace_id == _admin.workspace_id).first()
     if not target:
         raise HTTPException(404, "User not found")
 
@@ -360,7 +472,7 @@ def delete_user(user_id: int, db: Session = Depends(get_db), _admin: User = Depe
     if user_id == _admin.id:
         raise HTTPException(400, "You cannot delete your own account")
 
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id, User.workspace_id == _admin.workspace_id).first()
     if not target:
         raise HTTPException(404, "User not found")
 

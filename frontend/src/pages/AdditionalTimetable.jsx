@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import API, { savedTimetablesAPI } from '../services/api';
+import API, { facultyTimetableAPI, getInstitutionConfig, savedTimetablesAPI } from '../services/api';
 import { additionalClassAPI } from '../services/additionalClassApi';
 import ConfirmationModal from '../components/ConfirmationModal';
 import AdditionalClassForm from '../components/AdditionalClassForm';
@@ -18,18 +18,6 @@ const useScrollToTop = () => {
   }, [pathname]);
 };
 
-const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
-const PERIOD_SLOTS = [
-  "08:30 - 09:25", "09:25 - 10:20",
-  "10:40 - 11:35", "11:35 - 12:30",
-  "01:25 - 02:20", "02:20 - 03:15", "03:15 - 04:10"
-];
-
-const BREAKS = {
-  "10:20 - 10:40": "break",
-  "12:30 - 01:25": "lunch"
-};
-
 export default function AdditionalTimetable() {
   
   useScrollToTop();  // ✅ ADD THIS LINE
@@ -37,6 +25,9 @@ export default function AdditionalTimetable() {
   const [faculty, setFaculty] = useState([]);
   const [rooms, setRooms] = useState([]);
   const [subjects, setSubjects] = useState([]);
+  const [DAYS, setDAYS] = useState([]);
+  const [PERIOD_SLOTS, setPERIOD_SLOTS] = useState([]);
+  const [PERIOD_TEMPLATE_POSITIONS, setPERIOD_TEMPLATE_POSITIONS] = useState([]);
   const [additionalClasses, setAdditionalClasses] = useState([]);
   const [savedTimetables, setSavedTimetables] = useState([]);
   
@@ -54,8 +45,13 @@ export default function AdditionalTimetable() {
   const [exporting, setExporting] = useState(false);  // ← ADD THIS LINE
   const [viewMode, setViewMode] = useState('list');                              // ← ADD THIS
   const [selectedFacultyView, setSelectedFacultyView] = useState('');            // ← ADD THIS
+  const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const isAdmin = (me.role || localStorage.getItem("userRole")) === "admin";
+  const [departments, setDepartments] = useState([]);
+  const [adminDepartmentFilter, setAdminDepartmentFilter] = useState("");
+  const [adminClusterFilter, setAdminClusterFilter] = useState("");
+  const [institutionTitle, setInstitutionTitle] = useState("INSTITUTION TIMETABLE");
   const [savedFacultyTimetables, setSavedFacultyTimetables] = useState([]);  
-  
   
   const [formData, setFormData] = useState({
     title: '',
@@ -83,28 +79,45 @@ export default function AdditionalTimetable() {
 
   const loadData = useCallback(async () => {
     try {
-      const [secRes, facRes, roomRes, subjRes] = await Promise.all([
+      const [secRes, facRes, roomRes, subjRes, deptRes, configRes] = await Promise.all([
         API.get('/sections'),
         API.get('/faculty'),
         API.get('/rooms'),
-        API.get('/subjects')
+        API.get('/subjects'),
+        API.get('/departments').catch(() => ({ data: [] })),
+        getInstitutionConfig(),
       ]);
       
       setSections(secRes.data || []);
       setFaculty(facRes.data || []);
       setRooms(roomRes.data || []);
       setSubjects(subjRes.data || []);
+      setDepartments(deptRes.data || []);
+      const config = configRes.data || {};
+      if (config.institution_name) setInstitutionTitle(config.institution_name);
+      setDAYS(Array.isArray(config.working_days) ? config.working_days : []);
+      const periodRows = (config.slot_template || [])
+        .map((slot, templateIndex) => ({ ...slot, templateIndex }))
+        .filter(slot => slot.slot_type === 'PERIOD');
+      setPERIOD_SLOTS(periodRows.map(slot => `${slot.start_time} - ${slot.end_time}`));
+      setPERIOD_TEMPLATE_POSITIONS(periodRows.map(slot => slot.templateIndex));
       
       // Load saved timetables
       // ✅ FIXED:
       const saved = await savedTimetablesAPI.getAll();
-      const sectionTimetables = (saved || []).filter(tt => tt.type !== "faculty" && tt.section_id);
+      const sectionTimetables = (saved || []).filter(tt =>
+        tt.type !== "faculty" && tt.section_id && tt.is_archived !== true
+      );
       setSavedTimetables(sectionTimetables);
       
-      // Load additional classes
+      // Load additional classes & saved additional-class faculty snapshots
       try {
-        const acRes = await additionalClassAPI.getAll();
+        const [acRes, facSnapshots] = await Promise.all([
+          additionalClassAPI.getAll(),
+          facultyTimetableAPI.getAll('additional'),
+        ]);
         setAdditionalClasses(acRes.data?.data || []);
+        setSavedFacultyTimetables(Array.isArray(facSnapshots) ? facSnapshots : []);
       } catch (acError) {
         if (acError.response?.status === 404) {
           console.warn('Additional classes API not implemented yet');
@@ -201,6 +214,7 @@ export default function AdditionalTimetable() {
               }
               return {
                 id: tt.section_id,
+                department_id: tt.department_id ?? null,
                 cluster: tt.cluster ?? 1,
                 semester: tt.semester ?? null,
                 section_name: derivedName,
@@ -228,6 +242,56 @@ export default function AdditionalTimetable() {
       return bt - at;
     });
   }, [sections, savedTimetables]);
+
+  const firstSelectedSection = sectionsWithTimetables.find(section =>
+    String(section.id) === String(selectedSections[0])
+  );
+  const firstSelectedTimetable = firstSelectedSection ? getSavedTTForSection(firstSelectedSection.id) : null;
+  const selectedAcademicYear = firstSelectedTimetable?.academic_year || "";
+  const selectableSections = useMemo(() => {
+    let base = sectionsWithTimetables;
+    if (isAdmin && adminDepartmentFilter) {
+      base = base.filter(s => String(s.department_id ?? "") === String(adminDepartmentFilter));
+    }
+    if (isAdmin && adminClusterFilter) {
+      base = base.filter(s => String(s.cluster ?? 1) === String(adminClusterFilter));
+    }
+    if (!firstSelectedSection) return base;
+    return base.filter(section =>
+      String(section.department_id ?? "") === String(firstSelectedSection.department_id ?? "") &&
+      Number(section.cluster ?? 1) === Number(firstSelectedSection.cluster ?? 1) &&
+      Number(section.semester ?? 0) === Number(firstSelectedSection.semester ?? 0) &&
+      (getSavedTTForSection(section.id)?.academic_year || "") === selectedAcademicYear
+    );
+  }, [sectionsWithTimetables, isAdmin, adminDepartmentFilter, adminClusterFilter, firstSelectedSection?.department_id, firstSelectedSection?.cluster, firstSelectedSection?.semester, selectedAcademicYear, selectedSections[0], getSavedTTForSection]);
+  const selectableRooms = useMemo(() => {
+    if (!firstSelectedSection) return rooms;
+    return rooms.filter(room =>
+      (room.department_id == null || String(room.department_id) === String(firstSelectedSection.department_id)) &&
+      (room.cluster == null || Number(room.cluster) === Number(firstSelectedSection.cluster ?? 1))
+    );
+  }, [rooms, firstSelectedSection?.department_id, selectedSections[0]]);
+  useEffect(() => {
+    if (selectedSections.length < 2 || !firstSelectedSection) return;
+    setSelectedSections(previous => previous.filter(sectionId => {
+      const section = sectionsWithTimetables.find(item => String(item.id) === String(sectionId));
+      return section &&
+        String(section.department_id ?? "") === String(firstSelectedSection.department_id ?? "") &&
+        Number(section.cluster ?? 1) === Number(firstSelectedSection.cluster ?? 1) &&
+        Number(section.semester ?? 0) === Number(firstSelectedSection.semester ?? 0) &&
+        (getSavedTTForSection(section.id)?.academic_year || "") === selectedAcademicYear;
+    }));
+  }, [selectedSections, sectionsWithTimetables, firstSelectedSection?.department_id, firstSelectedSection?.cluster, firstSelectedSection?.semester, selectedAcademicYear, getSavedTTForSection]);
+  useEffect(() => {
+    if (selectedRoom && !selectableRooms.some(room => String(room.id) === String(selectedRoom))) {
+      setSelectedRoom("");
+    }
+  }, [selectableRooms, selectedRoom]);
+  useEffect(() => {
+    setSelectedSlots([]);
+    setAvailability({});
+    setShowGrid(false);
+  }, [selectedSections, selectedFaculty, selectedRoom, duration]);
   // Filter additional classes by section
   const filteredAdditionalClasses = useMemo(() => {
     if (!filterSection) return additionalClasses;
@@ -286,24 +350,41 @@ export default function AdditionalTimetable() {
   const availableSubjectsForSelection = useMemo(() => {
     if (selectedSections.length === 0) return subjects;
 
-    const subjectsSet = new Set();
+    const savedSubjects = new Map();
     selectedSections.forEach(secId => {
       const savedTT = getSavedTTForSection(secId);
       if (savedTT && savedTT.subject_config) {
-        savedTT.subject_config.forEach(sc => subjectsSet.add(sc.subject));
+        savedTT.subject_config.forEach(sc => {
+          if (sc.subject) savedSubjects.set(sc.subject, sc);
+        });
       }
       if (savedTT && savedTT.timetable_data) {
         savedTT.timetable_data.forEach(entry => {
-          if (entry.subject) subjectsSet.add(entry.subject);
+          if (entry.subject && !savedSubjects.has(entry.subject)) savedSubjects.set(entry.subject, {});
         });
       }
     });
 
-    return Array.from(subjectsSet).map(name => {
-      const live = subjects.find(s => s.subject_name === name);
-      return live || { id: `orphan_${name}`, subject_name: name, __orphaned: true };
+    return Array.from(savedSubjects.entries()).map(([name, snapshot]) => {
+      const section = sections.find(item => String(item.id) === String(selectedSections[0]));
+      const departmentId = section?.department_id ?? firstSelectedSection?.department_id;
+      const clusterNum = section?.cluster ?? firstSelectedSection?.cluster ?? 1;
+      const matches = subjects.filter(subject =>
+        subject.subject_name === name &&
+        (snapshot.code == null || subject.subject_code === snapshot.code) &&
+        (subject.department_id == null || String(subject.department_id) === String(departmentId ?? "")) &&
+        (subject.cluster == null || Number(subject.cluster) === Number(clusterNum))
+      );
+      const live = matches.find(subject => subject.department_id != null) || matches[0];
+      return live || {
+        id: `orphan_${departmentId ?? "shared"}_${snapshot.code || name}`,
+        subject_name: name,
+        subject_code: snapshot.code,
+        department_id: departmentId,
+        __orphaned: true,
+      };
     });
-  }, [selectedSections, getSavedTTForSection, subjects]);
+  }, [selectedSections, getSavedTTForSection, subjects, sections, firstSelectedSection?.department_id]);
 
   // ✅ FIXED: same pattern as subjects — build the option list FROM the
   // saved timetable's own facultyName data, not by filtering the live
@@ -316,23 +397,36 @@ export default function AdditionalTimetable() {
   const availableFacultyForSelection = useMemo(() => {
     if (selectedSections.length === 0) return faculty;
 
-    const namesSet = new Set();
+    const facultyIds = new Set();
+    const legacyNames = new Set();
+    const selectedSection = sections.find(item => String(item.id) === String(selectedSections[0]));
+    const departmentId = selectedSection?.department_id ?? firstSelectedSection?.department_id;
+    const cluster = selectedSection?.cluster ?? firstSelectedSection?.cluster;
     selectedSections.forEach(secId => {
       const savedTT = getSavedTTForSection(secId);
       if (savedTT && savedTT.timetable_data) {
         savedTT.timetable_data.forEach(entry => {
-          if (entry.facultyName && entry.facultyName !== "—") {
-            entry.facultyName.split("/").map(n => n.trim()).forEach(n => namesSet.add(n));
-          }
+          const units = entry.isBatchSplit ? [entry.batchA || {}, entry.batchB || {}] : [entry];
+          units.forEach(unit => {
+            (unit.faculty_ids || (unit.faculty_id != null ? [unit.faculty_id] : [])).forEach(id => facultyIds.add(String(id)));
+            if (!unit.faculty_ids?.length && unit.faculty_id == null && unit.facultyName && unit.facultyName !== "—") {
+              unit.facultyName.split("/").map(name => name.trim()).filter(Boolean).forEach(name => legacyNames.add(name));
+            }
+          });
         });
       }
     });
 
-    return Array.from(namesSet).map(name => {
-      const live = faculty.find(f => f.name === name);
-      return live || { id: `orphan_${name}`, name, __orphaned: true };
+    const candidates = faculty.filter(item =>
+      (item.department_id == null || String(item.department_id) === String(departmentId ?? "")) &&
+      (item.cluster == null || Number(item.cluster) === Number(cluster ?? item.cluster))
+    );
+    legacyNames.forEach(name => {
+      const matches = candidates.filter(item => item.name === name);
+      if (matches.length === 1) facultyIds.add(String(matches[0].id));
     });
-  }, [selectedSections, getSavedTTForSection, faculty]);
+    return candidates.filter(item => facultyIds.has(String(item.id)));
+  }, [selectedSections, getSavedTTForSection, faculty, sections, firstSelectedSection?.department_id, firstSelectedSection?.cluster]);
 
   const suggestedRoom = useMemo(() => {
     if (selectedSections.length === 1) {
@@ -343,10 +437,23 @@ export default function AdditionalTimetable() {
   }, [selectedSections, getSavedTTForSection]);
 
   const checkAvailability = async () => {
-  const effectiveRoom = selectedRoom || suggestedRoom;
+    const effectiveRoom = selectedRoom || suggestedRoom;
 
     if (selectedSections.length === 0 || !selectedFaculty || !effectiveRoom) {
       showToast('Please select sections, faculty, and room', 'error');
+      return;
+    }
+    if (!selectedAcademicYear) {
+      showToast('Select a section with a saved timetable that has an academic year', 'error');
+      return;
+    }
+    if (DAYS.length === 0 || PERIOD_SLOTS.length === 0) {
+      showToast('Institution timetable structure is not configured', 'error');
+      return;
+    }
+    if (!availableFacultyForSelection.some(f => String(f.id) === String(selectedFaculty)) ||
+        !selectableRooms.some(r => String(r.id) === String(effectiveRoom))) {
+      showToast('Choose faculty and room from the selected department and cluster', 'error');
       return;
     }
     
@@ -362,12 +469,12 @@ export default function AdditionalTimetable() {
         PERIOD_SLOTS.forEach(time => {
           const reasons = [];
           
-          // 1. Check if it's break/lunch
-          if (BREAKS[time]) {
-            reasons.push('break_lunch');
-            availabilityGrid[day][time] = { available: false, reasons };
-            return;
-          }
+          const startIndex = PERIOD_SLOTS.indexOf(time);
+          const selectedPeriods = PERIOD_SLOTS.slice(startIndex, startIndex + Number(duration || 1));
+          const crossesGap = selectedPeriods.length !== Number(duration || 1) ||
+            selectedPeriods.some((_, offset) => offset > 0 &&
+              PERIOD_TEMPLATE_POSITIONS[startIndex + offset] !== PERIOD_TEMPLATE_POSITIONS[startIndex + offset - 1] + 1);
+          if (startIndex < 0 || crossesGap) reasons.push('invalid_duration');
           
           // 2. Check selected sections' timetables for conflicts
           selectedSections.forEach(sectionId => {
@@ -484,6 +591,46 @@ export default function AdditionalTimetable() {
               }
             }
           });
+
+          const candidateStart = PERIOD_SLOTS.indexOf(time);
+          const candidateEnd = candidateStart + Number(duration || 1);
+          const overlapsCandidate = (entryDay, entryTime, span) => {
+            const entryStart = PERIOD_SLOTS.indexOf(entryTime);
+            const entryEnd = entryStart + Number(span || 1);
+            return entryDay === day && entryStart >= 0 &&
+              entryStart < candidateEnd && candidateStart < entryEnd;
+          };
+          savedTimetables.forEach(tt => {
+            (tt.timetable_data || []).forEach(entry => {
+              if (!overlapsCandidate(entry.day, entry.time, entry.span || (entry.isLab ? 2 : 1))) return;
+              if (selectedSections.some(sectionId => String(sectionId) === String(tt.section_id)) &&
+                  !reasons.some(reason => reason.startsWith("section_") && reason.endsWith("_busy"))) {
+                reasons.push("section_" + tt.section_id + "_busy");
+              }
+              const units = entry.isBatchSplit ? [entry.batchA || {}, entry.batchB || {}] : [entry];
+              const usesFaculty = units.some(unit => {
+                const ids = unit.faculty_ids || (unit.faculty_id != null ? [unit.faculty_id] : []);
+                if (ids.length) return ids.some(id => String(id) === String(selectedFaculty));
+                return (unit.facultyName || entry.facultyName || "").split("/").map(name => name.trim()).includes(selectedFacultyName);
+              });
+              if (usesFaculty && !reasons.includes("teacher_busy")) reasons.push("teacher_busy");
+              const usesRoom = units.some(unit =>
+                String(unit.room_id ?? tt.room_id ?? "") === String(effectiveRoom)
+              );
+              if (usesRoom && !reasons.includes("room_busy")) reasons.push("room_busy");
+            });
+          });
+          additionalClasses.forEach(ac => {
+            const status = (ac.status || "scheduled").toLowerCase();
+            if (status === "cancelled" || status === "completed" ||
+                !overlapsCandidate(ac.day, ac.time, ac.duration_slots || 1)) return;
+            if (ac.section_ids?.some(sectionId => selectedSections.includes(String(sectionId))) &&
+                !reasons.some(reason => reason.startsWith("section_") && reason.endsWith("_busy"))) {
+              reasons.push("section_" + ac.section_ids[0] + "_busy");
+            }
+            if (String(ac.faculty_id) === String(selectedFaculty) && !reasons.includes("teacher_busy")) reasons.push("teacher_busy");
+            if (String(ac.room_id) === String(effectiveRoom) && !reasons.includes("room_busy")) reasons.push("room_busy");
+          });
           
           availabilityGrid[day][time] = {
             available: reasons.length === 0,
@@ -492,7 +639,15 @@ export default function AdditionalTimetable() {
         });
       });
       
-      setAvailability(availabilityGrid);
+      const serverResult = await additionalClassAPI.checkAvailability({
+        section_ids: selectedSections.map(Number),
+        faculty_id: Number(selectedFaculty),
+        room_id: Number(effectiveRoom),
+        duration: Number(duration),
+        academic_year: selectedAcademicYear,
+      });
+      setAvailability(serverResult.data?.data || availabilityGrid);
+      setSelectedSlots([]);
       setShowGrid(true);
       showToast('Availability checked successfully!');
     } catch (error) {
@@ -516,54 +671,83 @@ export default function AdditionalTimetable() {
       showToast('Select at least one slot', 'error');
       return;
     }
-    
     if (!selectedSubject) {
       showToast('Please select a subject', 'error');
       return;
     }
-    
-    setLoading(true);
-    const selectedFac = faculty.find(f => String(f.id) === selectedFaculty);
-    const selectedRm = rooms.find(r => String(r.id) === selectedRoom);
-    
-    let successCount = 0;
-    
-    for (const slot of selectedSlots) {
+    const effectiveRoom = selectedRoom || suggestedRoom;
+    if (!selectedSections.length || !selectedFaculty || !effectiveRoom) {
+      showToast('Select sections, an assigned faculty member, and a department room', 'error');
+      return;
+    }
+    if (!selectedAcademicYear) {
+      showToast('The selected section needs a saved timetable with an academic year', 'error');
+      return;
+    }
+    const owner = sectionsWithTimetables.find(section => String(section.id) === String(selectedSections[0]));
+    const mixedScope = selectedSections.some(sectionId => {
+      const section = sectionsWithTimetables.find(item => String(item.id) === String(sectionId));
+      const saved = getSavedTTForSection(sectionId);
+      return !section || !saved ||
+        String(section.department_id ?? "") !== String(owner?.department_id ?? "") ||
+        Number(section.cluster ?? 1) !== Number(owner?.cluster ?? 1) ||
+        Number(section.semester ?? 0) !== Number(owner?.semester ?? 0) ||
+        (saved.academic_year || "") !== selectedAcademicYear;
+    });
+    if (mixedScope) {
+      showToast('Selected sections must share a department, cluster, semester, and academic year', 'error');
+      return;
+    }
+    const selectedFac = availableFacultyForSelection.find(f => String(f.id) === String(selectedFaculty));
+    const selectedRm = selectableRooms.find(r => String(r.id) === String(effectiveRoom));
+    if (!selectedFac || !selectedRm) {
+      showToast('Faculty or room is outside the selected department and cluster', 'error');
+      return;
+    }
+    const slots = selectedSlots.map(slot => {
       const [day, time] = slot.split('|');
-      
-      try {
-        await additionalClassAPI.create({
-          title: formData.title || `${selectedSubject} - ${formData.reason}`,
-          reason: formData.reason,
-          subject_name: selectedSubject,
-          faculty_id: parseInt(selectedFaculty),
-          faculty_name: selectedFac?.name,
-          room_id: parseInt(selectedRoom),
-          room_name: selectedRm?.room_name,
-          day,
-          time,
-          duration_slots: duration,
-          section_ids: selectedSections.map(s => parseInt(s)),
-          student_group_name: formData.student_group_name,
-          failed_students_count: parseInt(formData.failed_students_count) || 0,
-          remarks: formData.remarks
-        });
-        successCount++;
-      } catch (error) {
-        console.error('Save error:', error);
-        showToast(`Failed to save ${day} ${time}`, 'error');
+      const start = PERIOD_SLOTS.indexOf(time);
+      const positions = PERIOD_TEMPLATE_POSITIONS.slice(start, start + Number(duration || 1));
+      const spansGap = positions.length !== Number(duration || 1) ||
+        positions.some((position, index) => index > 0 && position !== positions[index - 1] + 1);
+      return { day, time, start, spansGap };
+    });
+    if (slots.some(slot => !DAYS.includes(slot.day) || slot.start < 0 || slot.spansGap)) {
+      showToast('A selected slot no longer fits the institution timetable; check availability again', 'error');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const response = await additionalClassAPI.createMany({
+        title: formData.title || `${selectedSubject} - ${formData.reason}`,
+        reason: formData.reason,
+        subject_name: selectedSubject,
+        faculty_id: Number(selectedFaculty),
+        room_id: Number(effectiveRoom),
+        duration_slots: Number(duration),
+        section_ids: selectedSections.map(Number),
+        slots: slots.map(({ day, time }) => ({ day, time })),
+        academic_year: selectedAcademicYear,
+        student_group_name: formData.student_group_name,
+        failed_students_count: parseInt(formData.failed_students_count) || 0,
+        remarks: formData.remarks,
+      });
+      const successCount = response.data?.data?.length || 0;
+      if (successCount > 0) {
+        showToast(`Saved ${successCount} additional class slot${successCount > 1 ? 's' : ''}`);
+        await loadData();
+        setSelectedSlots([]);
+        setShowGrid(false);
+        setAvailability({});
       }
+    } catch (error) {
+      console.error('Save error:', error);
+      const detail = error.response?.data?.detail;
+      showToast(typeof detail === 'string' ? detail : 'Could not save the selected slots; no slots were saved', 'error');
+    } finally {
+      setLoading(false);
     }
-    
-    if (successCount > 0) {
-      showToast(`✓ Saved ${successCount} additional class${successCount > 1 ? 'es' : ''}!`);
-      await loadData();
-      setSelectedSlots([]);
-      setShowGrid(false);
-      setAvailability({});
-    }
-    
-    setLoading(false);
   };
 
    const deleteClass = async (id) => {
@@ -592,10 +776,11 @@ export default function AdditionalTimetable() {
     const avail = availability[day]?.[time];
     if (!avail) return 'unknown';
     if (avail.available) return 'available';
-    if (avail.reasons.includes('break_lunch')) return 'break';
-    if (avail.reasons.some(r => r.includes('section'))) return 'section_busy';
-    if (avail.reasons.includes('teacher_busy')) return 'teacher_busy';
-    if (avail.reasons.includes('room_busy')) return 'room_busy';
+    const reasons = (avail.reasons || []).map(r => String(r).toLowerCase());
+    if (reasons.some(r => r.includes('break_lunch'))) return 'break';
+    if (reasons.some(r => r.includes('section'))) return 'section_busy';
+    if (reasons.some(r => r.includes('teacher_busy') || r.includes('faculty'))) return 'teacher_busy';
+    if (reasons.some(r => r.includes('room'))) return 'room_busy';
     return 'blocked';
   };
 
@@ -628,48 +813,46 @@ export default function AdditionalTimetable() {
     });
   };
 
-    // Save faculty additional timetable
-    const saveFacultyAdditionalTT = (facultyId, classes) => {
+    // Save faculty additional timetable to database
+    const saveFacultyAdditionalTT = async (facultyId, classes) => {
       const facultyInfo = faculty.find(f => String(f.id) === String(facultyId));
       if (!facultyInfo) {
         showToast('Faculty not found', 'error');
         return;
       }
-      
+
       if (classes.length === 0) {
         showToast('No classes to save', 'error');
         return;
       }
-      
-      const saved = {
-        id: `fac_additional_${facultyId}_${Date.now()}`,
-        faculty_id: parseInt(facultyId),
-        faculty_name: facultyInfo.name,
-        type: 'faculty_additional',
-        classes: classes,
-        saved_at: new Date().toISOString()
-      };
-      
-      // Remove old save for this faculty (replace mode)
-      const existing = savedFacultyTimetables.filter(tt => 
-        String(tt.faculty_id) !== String(facultyId)
-      );
-      
-      const updated = [...existing, saved];
-      
-      // Save to state AND localStorage
-      setSavedFacultyTimetables(updated);
-      localStorage.setItem('savedFacultyAdditionalTimetables', JSON.stringify(updated));
-      
-      console.log('✓ Saved faculty timetable:', saved);
-      console.log('✓ Total saved timetables:', updated.length);
-      
-      showToast(`✓ Saved additional timetable for ${facultyInfo.name}!`);
+
+      try {
+        const saved = await facultyTimetableAPI.save({
+          faculty_id: parseInt(facultyId, 10),
+          faculty_name: facultyInfo.name,
+          academic_year: classes.find(c => c.academic_year)?.academic_year || '2025-26',
+          semester: classes.find(c => c.semester != null)?.semester || 1,
+          timetable_data: JSON.stringify(classes),
+          comments: 'Additional Classes Snapshot',
+          snapshot_type: 'additional',
+        });
+        if (!saved) {
+          showToast('Failed to save additional timetable', 'error');
+          return;
+        }
+        const fresh = await facultyTimetableAPI.getAll('additional');
+        setSavedFacultyTimetables(Array.isArray(fresh) ? fresh : []);
+        showToast(`✓ Saved additional timetable for ${facultyInfo.name}!`);
+      } catch (err) {
+        console.error('Save faculty additional TT error:', err);
+        showToast('Failed to save additional timetable', 'error');
+      }
     };
 
     const deleteFacultyAdditionalTT = (facultyId) => {
       const facultyInfo = faculty.find(f => String(f.id) === String(facultyId));
-      
+      const existingSnapshot = savedFacultyTimetables.find(tt => String(tt.faculty_id) === String(facultyId));
+
       setConfirmModal({
         isOpen: true,
         title: 'Delete Faculty Timetable',
@@ -677,50 +860,28 @@ export default function AdditionalTimetable() {
         confirmText: 'Delete',
         cancelText: 'Cancel',
         isDangerous: true,
-        onConfirm: () => {
-          const updated = savedFacultyTimetables.filter(tt => 
-            String(tt.faculty_id) !== String(facultyId)
-          );
-          
-          setSavedFacultyTimetables(updated);
-          localStorage.setItem('savedFacultyAdditionalTimetables', JSON.stringify(updated));
-          
-          console.log('✓ Deleted faculty timetable for faculty:', facultyId);
-          console.log('✓ Remaining timetables:', updated.length);
-          
-          showToast(`✓ Deleted timetable for ${facultyInfo?.name || 'faculty'}!`);
-          setConfirmModal({ ...confirmModal, isOpen: false });
+        onConfirm: async () => {
+          try {
+            if (existingSnapshot?.id) {
+              await facultyTimetableAPI.delete(existingSnapshot.id);
+            }
+            const fresh = await facultyTimetableAPI.getAll('additional');
+            setSavedFacultyTimetables(Array.isArray(fresh) ? fresh : []);
+            showToast(`✓ Deleted timetable for ${facultyInfo?.name || 'faculty'}!`);
+          } catch (err) {
+            console.error('Delete faculty additional TT error:', err);
+            showToast('Failed to delete saved timetable', 'error');
+          } finally {
+            setConfirmModal({ ...confirmModal, isOpen: false });
+          }
         }
       });
     };
-      
-    // Load saved faculty timetables from localStorage
-    useEffect(() => {
-    // Load saved faculty additional timetables from localStorage
-    const loadSavedTimetables = () => {
-      try {
-        const saved = localStorage.getItem('savedFacultyAdditionalTimetables');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          console.log('📂 Loaded saved timetables from localStorage:', parsed.length);
-          setSavedFacultyTimetables(parsed);
-        } else {
-          console.log('📂 No saved timetables in localStorage');
-          setSavedFacultyTimetables([]);
-        }
-      } catch (error) {
-        console.error('❌ Failed to load saved faculty timetables:', error);
-        setSavedFacultyTimetables([]);
-      }
-    };
-    
-    loadSavedTimetables();
-  }, []); // Only run on mount
 
     // Export faculty additional timetable PDF
     const exportFacultyAdditionalPDF = async (facultyId) => {
       const facultyInfo = faculty.find(f => String(f.id) === String(facultyId));
-      const classes = additionalClasses.filter(ac => String(ac.faculty_id) === String(facultyId));
+      const classes = additionalClasses.filter(ac => String(ac.faculty_id) === String(facultyId) && ac.status === 'scheduled');
       
       if (!facultyInfo || classes.length === 0) return;
       
@@ -736,7 +897,7 @@ export default function AdditionalTimetable() {
         // Header
         pdf.setFontSize(18);
         pdf.setFont(undefined, 'bold');
-        pdf.text('BMS INSTITUTE OF TECHNOLOGY & MANAGEMENT', pageWidth / 2, yPosition, { align: 'center' });
+        pdf.text(institutionTitle, pageWidth / 2, yPosition, { align: 'center' });
         yPosition += 8;
         
         pdf.setFontSize(14);
@@ -846,7 +1007,7 @@ export default function AdditionalTimetable() {
       // Header
       pdf.setFontSize(18);
       pdf.setFont(undefined, 'bold');
-      pdf.text('BMS INSTITUTE OF TECHNOLOGY & MANAGEMENT', pageWidth / 2, yPosition, { align: 'center' });
+      pdf.text(institutionTitle, pageWidth / 2, yPosition, { align: 'center' });
       yPosition += 8;
       
       pdf.setFontSize(12);
@@ -984,8 +1145,32 @@ export default function AdditionalTimetable() {
         </div>
       )}
       
+      {isAdmin && departments.length > 0 && (
+        <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap", marginBottom: "16px", padding: "12px 16px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "10px" }}>
+          <span style={{ fontSize: "12px", fontWeight: "700", color: "#94A3B8" }}>Scope Filter</span>
+          <select
+            value={adminDepartmentFilter}
+            onChange={e => { setAdminDepartmentFilter(e.target.value); setSelectedSections([]); }}
+            style={{ padding: "7px 12px", borderRadius: "8px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", fontSize: "12px", fontFamily: "'Sora',sans-serif" }}
+          >
+            <option value="">All Departments</option>
+            {departments.map(d => <option key={d.id} value={String(d.id)} style={{ background: "#0F172A" }}>{d.name} ({d.code})</option>)}
+          </select>
+          <select
+            value={adminClusterFilter}
+            onChange={e => { setAdminClusterFilter(e.target.value); setSelectedSections([]); }}
+            style={{ padding: "7px 12px", borderRadius: "8px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", fontSize: "12px", fontFamily: "'Sora',sans-serif" }}
+          >
+            <option value="">All Clusters</option>
+            {[...new Set(sectionsWithTimetables.map(s => s.cluster ?? 1))].sort((a, b) => a - b).map(c => (
+              <option key={c} value={String(c)} style={{ background: "#0F172A" }}>Cluster {c}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
       <AdditionalClassForm
-        sectionsWithTimetables={sectionsWithTimetables}
+        sectionsWithTimetables={selectableSections}
         selectedSections={selectedSections}
         setSelectedSections={setSelectedSections}
         selectedSaveBySection={selectedSaveBySection}
@@ -1000,7 +1185,7 @@ export default function AdditionalTimetable() {
         faculty={faculty}
         selectedFaculty={selectedFaculty}
         setSelectedFaculty={setSelectedFaculty}
-        rooms={rooms}
+        rooms={selectableRooms}
         selectedRoom={selectedRoom}
         setSelectedRoom={setSelectedRoom}
         suggestedRoom={suggestedRoom}

@@ -24,6 +24,8 @@ export default function SavedTimetablesList({
   setFilterAcademicYear,
   filterDepartment,
   setFilterDepartment,
+  filterCluster,
+  setFilterCluster,
   filterSemester,
   setFilterSemester,
   showArchived,
@@ -72,6 +74,15 @@ export default function SavedTimetablesList({
               </select>
             </div>
             <div>
+              <label style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", display: "block", marginBottom: "6px" }}>Cluster</label>
+              <select value={filterCluster} onChange={e => setFilterCluster(e.target.value)} style={{ ...selectSt, width: "100%" }}>
+                <option value="">— All Clusters —</option>
+                {[...new Set(savedList.map(t => t.cluster).filter(c => c != null))].sort((a, b) => a - b).map(c => (
+                  <option key={c} value={String(c)}>Cluster {c}</option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", display: "block", marginBottom: "6px" }}>Semester</label>
               <select value={filterSemester} onChange={e => setFilterSemester(e.target.value)} style={{ ...selectSt, width: "100%" }}>
                 <option value="">— All Semesters —</option>
@@ -80,8 +91,8 @@ export default function SavedTimetablesList({
             </div>
           </div>
 
-          {(filterAcademicYear || filterDepartment || filterSemester) && (
-            <button onClick={() => { setFilterAcademicYear(""); setFilterDepartment(""); setFilterSemester(""); }} style={{ fontSize: "12px", padding: "6px 14px", background: "rgba(220,38,38,0.1)", border: "1px solid rgba(220,38,38,0.3)", color: "#F87171", borderRadius: "6px", cursor: "pointer", fontWeight: "600", fontFamily: "'Sora',sans-serif" }}>Clear Filters</button>
+          {(filterAcademicYear || filterDepartment || filterCluster || filterSemester) && (
+            <button onClick={() => { setFilterAcademicYear(""); setFilterDepartment(""); setFilterCluster(""); setFilterSemester(""); }} style={{ fontSize: "12px", padding: "6px 14px", background: "rgba(220,38,38,0.1)", border: "1px solid rgba(220,38,38,0.3)", color: "#F87171", borderRadius: "6px", cursor: "pointer", fontWeight: "600", fontFamily: "'Sora',sans-serif" }}>Clear Filters</button>
           )}
 
           <button onClick={() => setShowArchived(!showArchived)} style={{ fontSize: "12px", padding: "6px 14px", background: showArchived ? "rgba(129,140,248,0.2)" : "rgba(129,140,248,0.1)", border: `1px solid ${showArchived ? "rgba(129,140,248,0.5)" : "rgba(129,140,248,0.3)"}`, color: "#818CF8", borderRadius: "6px", cursor: "pointer", fontWeight: "600", fontFamily: "'Sora',sans-serif", transition: "all 0.2s", marginLeft: "8px" }}>

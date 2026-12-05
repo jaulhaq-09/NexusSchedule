@@ -48,7 +48,7 @@ AI-Timetable-Generator/
 ```
 
 ### Technology Matrix
-- **Backend:** Python, FastAPI, SQLAlchemy ORM, SQLite / PostgreSQL, PyTesseract, OpenCV, Google Gemini API
+- **Backend:** Python, FastAPI, SQLAlchemy ORM, PostgreSQL, PyTesseract, OpenCV, Google Gemini API
 - **Frontend:** React 19, Vite, Framer Motion, `@dnd-kit`, Recharts, Axios, jsPDF, XLSX
 
 ---
@@ -59,8 +59,11 @@ AI-Timetable-Generator/
 If you or your team have Docker Desktop installed, you can spin up the entire application (PostgreSQL + FastAPI + React) in one command:
 
 ```bash
+# Create the local Compose environment file and replace both placeholder secrets.
+cp .env.example .env
+
 # Start all 3 containers
-docker-compose up --build
+docker compose up --build
 ```
 - **Frontend:** http://localhost:5173
 - **Backend API & Swagger Docs:** http://localhost:8000/docs
@@ -89,7 +92,8 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # Create environment configuration (.env)
-# Set your DATABASE_URL, GEMINI_API_KEY, and JWT_SECRET
+cp .env.example .env
+# Set a PostgreSQL password and a random SECRET_KEY of at least 32 characters.
 
 # Start FastAPI dev server
 uvicorn app.main:app --reload --port 8000
@@ -113,6 +117,7 @@ Frontend runs locally at `http://localhost:5173`.
 
 ## 🔒 Security & Best Practices
 - Environment variables (`.env`) are strictly excluded from version control.
+- Database and JWT secrets have no built-in fallback; set them in the local environment before starting the backend.
 - Token-based JWT authentication with salted hashing via `passlib[bcrypt]`.
 - All database operations are sanitized through SQLAlchemy parameter binding.
 

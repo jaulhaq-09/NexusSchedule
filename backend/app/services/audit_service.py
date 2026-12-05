@@ -15,13 +15,17 @@ class AuditService:
         entity_id: int,
         description: str,
         data_before: Optional[Dict] = None,
-        data_after: Optional[Dict] = None
+        data_after: Optional[Dict] = None,
+        workspace_id: int = 9,
+        performed_by_user_id: Optional[int] = None,
     ):
         """Log an action to audit trail"""
         
         try:
             audit_entry = AuditLog(
                 action=action,
+                workspace_id=workspace_id,
+                performed_by_user_id=performed_by_user_id,
                 entity_type=entity_type,
                 entity_id=entity_id,
                 description=description,

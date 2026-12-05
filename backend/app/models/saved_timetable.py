@@ -4,7 +4,7 @@ Added missing: lab_config, pinned_slots, class_teacher
 Added metadata: academic_year, semester, cluster, is_archived, version, type
 """
 
-from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime
+from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey
 
 from sqlalchemy.sql import func
 
@@ -19,12 +19,13 @@ class SavedTimetable(Base):
 
 
     id             = Column(Integer, primary_key=True, index=True)
+    workspace_id   = Column(Integer, ForeignKey("workspaces.id"), nullable=False, default=9, index=True)
 
     label          = Column(String,  nullable=True)
 
-    section_id     = Column(Integer, nullable=True)
+    section_id     = Column(Integer, ForeignKey("sections.id", ondelete="RESTRICT"), nullable=True, index=True)
 
-    room_id        = Column(Integer, nullable=True)
+    room_id        = Column(Integer, ForeignKey("rooms.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     total_students = Column(String,  nullable=True)
 
@@ -32,7 +33,7 @@ class SavedTimetable(Base):
     
     class_teacher  = Column(String,  nullable=True)  # 🔥 ADDED
 
-    department_id  = Column(Integer, nullable=True)  # 🔥 ADD THIS
+    department_id  = Column(Integer, ForeignKey("departments.id"), nullable=True, index=True)
 
     timetable_data = Column(Text,    nullable=False)
 

@@ -93,10 +93,25 @@ export default function Labs() {
 
   // ✅ NEW: click-any-cell inline editing, same pattern as Subjects.jsx —
   // no separate Edit button.
-  const isAdmin = localStorage.getItem("userRole") === "coordinator"; // coordinators manage their own dept+cluster data
   const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const role = me.role || localStorage.getItem("userRole");
+  const isAdmin = role === "admin";
+  const isCoordinator = role === "coordinator";
+  const canManage = isAdmin || isCoordinator;
+  const canEditLab = lab => isAdmin || (
+    isCoordinator &&
+    lab.department_id != null &&
+    String(lab.department_id) === String(me.department_id) &&
+    lab.cluster != null &&
+    Number(lab.cluster) === Number(me.cluster)
+  );
+  const [departments, setDepartments] = useState([]);
+  const [ownerDepartment, setOwnerDepartment] = useState(String(me.department_id ?? ""));
+  const [ownerCluster, setOwnerCluster] = useState(String(me.cluster ?? ""));
+  const [filterDept, setFilterDept] = useState("");
+  const [filterCluster, setFilterCluster] = useState("");
   const [editingCell, setEditingCellRaw] = useState(null); // { id, field }
-  const setEditingCell = (v) => { if (isAdmin) setEditingCellRaw(v); };
+  const setEditingCell = (v) => { if (canManage) setEditingCellRaw(v); };
   const [editValue, setEditValue] = useState("");
 
   // ✅ NEW: Quick Reset now requires confirmation, same modal pattern as
@@ -108,6 +123,7 @@ export default function Labs() {
     fetchFaculty();
     fetchLabs();
     fetchRooms();
+    API.get("/departments").then(r => setDepartments(r.data || [])).catch(() => { });
   }, []);
 
   const fetchFaculty = async () => {
@@ -166,6 +182,10 @@ export default function Labs() {
         lab_code: newLab.lab_code.trim().toUpperCase() || null,
         hours_per_week: parseInt(newLab.hours_per_week) || 2,
         room_id: newLab.room_id ? parseInt(newLab.room_id) : null,
+        department_id: isAdmin ? (ownerDepartment ? Number(ownerDepartment) : null) : (me.department_id ?? null),
+        cluster: isAdmin
+          ? (ownerDepartment && ownerCluster ? Number(ownerCluster) : null)
+          : (me.cluster ? Number(me.cluster) : null),
       });
 
       setNewLab({ lab_name: "", lab_code: "", hours_per_week: 2, room_id: "" });
@@ -174,7 +194,7 @@ export default function Labs() {
       showToast(`✓ Lab "${name}" added successfully`);
     } catch (err) {
       console.error("Failed to add lab:", err);
-      setNewLabErr("Failed to add lab");
+      setNewLabErr(err.response?.data?.detail || "Failed to add lab");
     }
   };
 
@@ -196,6 +216,7 @@ export default function Labs() {
       batch: field === "batch" ? (value || null) : (lab.batch || null),
       hours_per_week: field === "hours_per_week" ? (parseInt(value) || 2) : lab.hours_per_week,
       room_id: field === "room_id" ? (value ? parseInt(value) : null) : (lab.room_id || null),
+      department_id: lab.department_id ?? null,
     };
 
     try {
@@ -242,11 +263,16 @@ export default function Labs() {
     }
   };
 
-  const filtered = labs.filter(
-    (l) =>
+  const filtered = labs.filter((l) => {
+    if (isAdmin && filterDept === "shared" && l.department_id != null) return false;
+    if (isAdmin && filterDept && filterDept !== "shared" && String(l.department_id ?? "") !== String(filterDept)) return false;
+    if (isAdmin && filterCluster === "shared" && l.cluster != null) return false;
+    if (isAdmin && filterCluster && filterCluster !== "shared" && String(l.cluster ?? "") !== String(filterCluster)) return false;
+    return (
       (l.lab_name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (l.lab_code || "").toLowerCase().includes(searchTerm.toLowerCase())
-  );
+    );
+  });
 
   return (
     <div style={{ fontFamily: "Sora, sans-serif", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", minHeight: "100vh", color: "#F0EDE8", padding: "24px 32px 0" }}>
@@ -320,7 +346,7 @@ export default function Labs() {
             Add, edit and manage laboratories · {labs.length} total
           </div>
         </div>
-        <div style={{ display: isAdmin ? "flex" : "none", gap: "8px" }}>
+        <div style={{ display: canManage ? "flex" : "none", gap: "8px" }}>
           <button onClick={() => setShowImportModal(true)} style={{ padding: "6px 12px", background: "rgba(99,102,241,0.15)", color: "#818CF8", border: "1px solid rgba(99,102,241,0.3)", borderRadius: "8px", cursor: "pointer", fontWeight: "600", fontSize: "11px", fontFamily: "Sora, sans-serif", whiteSpace: "nowrap" }}>
             📸 Import
           </button>
@@ -331,7 +357,7 @@ export default function Labs() {
       </div>
 
       <div style={{
-        display: isAdmin ? "block" : "none",
+        display: canManage ? "block" : "none",
         background: "rgba(255,255,255,0.05)",
         backdropFilter: "blur(20px)",
         WebkitBackdropFilter: "blur(20px)",
@@ -364,8 +390,31 @@ export default function Labs() {
             <div style={labelSt}>Room</div>
             <select className="labs-select" style={selectSt} value={newLab.room_id} onChange={(e) => setNewLab((p) => ({ ...p, room_id: e.target.value }))}>
               <option value="">— No Room —</option>
-              {rooms.filter(r => (r.room_type || "").toUpperCase() === "LAB").map(r => <option key={r.id} value={String(r.id)}>{r.room_name}</option>)}
+              {rooms.filter(r =>
+                (r.room_type || "").toUpperCase() === "LAB" &&
+                (r.department_id == null || String(r.department_id) === String(ownerDepartment)) &&
+                (r.cluster == null || !ownerCluster || Number(r.cluster) === Number(ownerCluster))
+              ).map(r => <option key={r.id} value={String(r.id)}>{r.room_name}</option>)}
             </select>
+          </div>
+          {isAdmin && <div>
+            <div style={labelSt}>Department</div>
+            <select className="labs-select" style={selectSt} value={ownerDepartment} onChange={e => { setOwnerDepartment(e.target.value); if (!e.target.value) setOwnerCluster(""); setNewLab(p => ({ ...p, room_id: "" })); }}>
+              <option value="">Shared across departments</option>
+              {departments.map(d => <option key={d.id} value={d.id}>{d.code} - {d.name}</option>)}
+            </select>
+          </div>}
+          <div>
+            <div style={labelSt}>Cluster</div>
+            <input
+              type="number"
+              min="1"
+              disabled={!isAdmin || !ownerDepartment}
+              placeholder={!ownerDepartment ? "Shared" : "All / 1, 2..."}
+              style={{ ...inputSt, width: "110px", textAlign: "center", opacity: (!isAdmin || !ownerDepartment) ? 0.7 : 1 }}
+              value={ownerDepartment ? ownerCluster : ""}
+              onChange={e => setOwnerCluster(e.target.value)}
+            />
           </div>
         </div>
 
@@ -375,7 +424,25 @@ export default function Labs() {
       </div>
 
       <div style={{ marginBottom: "16px" }}>
-        <input type="text" placeholder="🔍 Search labs by name or code…" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} style={{ ...inputSt, maxWidth: "400px" }} />
+        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+          <input type="text" placeholder="🔍 Search labs by name or code…" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} style={{ ...inputSt, maxWidth: "360px" }} />
+          {isAdmin && (
+            <>
+              <select className="labs-select" style={{ ...selectSt, width: "auto" }} value={filterDept} onChange={e => setFilterDept(e.target.value)}>
+                <option value="">All Departments</option>
+                <option value="shared">Common / Shared</option>
+                {departments.map(d => <option key={d.id} value={String(d.id)}>{d.code} — {d.name}</option>)}
+              </select>
+              <select className="labs-select" style={{ ...selectSt, width: "auto" }} value={filterCluster} onChange={e => setFilterCluster(e.target.value)}>
+                <option value="">All Clusters</option>
+                <option value="shared">Shared (All)</option>
+                {[...new Set(labs.map(l => l.cluster).filter(c => c != null))].sort((a, b) => a - b).map(c => (
+                  <option key={c} value={String(c)}>Cluster {c}</option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
         <div style={{ fontSize: "11px", color: "#64748B", marginTop: "6px" }}>
           Showing {filtered.length} of {labs.length} lab{labs.length !== 1 ? "s" : ""}
         </div>
@@ -409,7 +476,7 @@ export default function Labs() {
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
             <thead>
               <tr style={{ background: "rgba(255,255,255,0.03)" }}>
-                {["#", "Lab Name", "Code", "Hrs/Wk", "Room", "Units", "Faculty", "Actions"].map((h) => (
+                {["#", "Lab Name", "Scope", "Code", "Hrs/Wk", "Room", "Units", "Faculty", "Actions"].map((h) => (
                   <th key={h} style={{ padding: "10px 14px", textAlign: "left", color: "#64748B", fontWeight: "700", fontSize: "10px", textTransform: "uppercase", letterSpacing: "1.2px", borderBottom: "1px solid rgba(255,255,255,0.08)", whiteSpace: "nowrap" }}>{h}</th>
                 ))}
               </tr>
@@ -417,7 +484,7 @@ export default function Labs() {
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} style={{ padding: "48px", textAlign: "center", color: "#64748B" }}>
+                  <td colSpan={9} style={{ padding: "48px", textAlign: "center", color: "#64748B" }}>
                     <div style={{ fontSize: "2.5rem", marginBottom: "12px", opacity: 0.3 }}>🔬</div>
                     <div style={{ fontSize: "14px", color: "#94A3B8" }}>
                       {searchTerm ? "No labs match your search" : "No labs configured yet — add one above!"}
@@ -431,7 +498,7 @@ export default function Labs() {
                       <td style={{ padding: "10px 14px", color: "#64748B", fontFamily: "'JetBrains Mono', monospace", fontSize: "11px" }}>{idx + 1}</td>
 
                       {/* Lab Name — click to edit */}
-                      <td style={{ padding: "10px 14px" }} onClick={() => { setEditingCell({ id: lab.id, field: "lab_name" }); setEditValue(lab.lab_name); }}>
+                      <td style={{ padding: "10px 14px" }} onClick={() => { if (canEditLab(lab)) { setEditingCell({ id: lab.id, field: "lab_name" }); setEditValue(lab.lab_name); } }}>
                         {editingCell?.id === lab.id && editingCell?.field === "lab_name" ? (
                           <input
                             autoFocus style={{ ...inputSt, width: "150px" }}
@@ -449,8 +516,15 @@ export default function Labs() {
                         )}
                       </td>
 
+                      {/* Scope */}
+                      <td style={{ padding: "10px 14px", fontFamily: "'JetBrains Mono', monospace", fontSize: "11px", color: "#94A3B8" }}>
+                        {lab.department_id == null
+                          ? "Common"
+                          : `${departments.find(d => String(d.id) === String(lab.department_id))?.code || "Dept"} · ${lab.cluster != null ? `C${lab.cluster}` : "All"}`}
+                      </td>
+
                       {/* Code — click to edit */}
-                      <td style={{ padding: "10px 14px" }} onClick={() => { setEditingCell({ id: lab.id, field: "lab_code" }); setEditValue(lab.lab_code || ""); }}>
+                      <td style={{ padding: "10px 14px" }} onClick={() => { if (canEditLab(lab)) { setEditingCell({ id: lab.id, field: "lab_code" }); setEditValue(lab.lab_code || ""); } }}>
                         {editingCell?.id === lab.id && editingCell?.field === "lab_code" ? (
                           <input
                             autoFocus style={{ ...inputSt, width: "90px" }} placeholder="MCL"
@@ -465,7 +539,7 @@ export default function Labs() {
                       </td>
 
                       {/* Hrs/Wk — click to edit */}
-                      <td style={{ padding: "10px 14px", textAlign: "center" }} onClick={() => { setEditingCell({ id: lab.id, field: "hours_per_week" }); setEditValue(String(lab.hours_per_week)); }}>
+                      <td style={{ padding: "10px 14px", textAlign: "center" }} onClick={() => { if (canEditLab(lab)) { setEditingCell({ id: lab.id, field: "hours_per_week" }); setEditValue(String(lab.hours_per_week)); } }}>
                         {editingCell?.id === lab.id && editingCell?.field === "hours_per_week" ? (
                           <input
                             autoFocus type="number" min="1" max="10" style={{ ...inputSt, width: "60px", textAlign: "center" }}
@@ -489,12 +563,18 @@ export default function Labs() {
                             onBlur={() => setEditingCell(null)}
                           >
                             <option value="">— No Room —</option>
-                            {rooms.filter(r => (r.room_type || "").toUpperCase() === "LAB").map(r => <option key={r.id} value={String(r.id)}>{r.room_name}</option>)}
+                            {rooms
+                              .filter(r =>
+                                (r.room_type || "").toUpperCase() === "LAB" &&
+                                (r.department_id == null || String(r.department_id) === String(lab.department_id ?? me.department_id ?? "")) &&
+                                (r.cluster == null || lab.cluster == null || Number(r.cluster) === Number(lab.cluster))
+                              )
+                              .map(r => <option key={r.id} value={String(r.id)}>{r.room_name}</option>)}
                           </select>
                         ) : (
                           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                             <span
-                              onClick={() => { setEditingCell({ id: lab.id, field: "room_id" }); setEditValue(lab.room_id ? String(lab.room_id) : ""); }}
+                            onClick={() => { if (canEditLab(lab)) { setEditingCell({ id: lab.id, field: "room_id" }); setEditValue(lab.room_id ? String(lab.room_id) : ""); } }}
                               style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: "11px", color: lab.room_name ? "#94A3B8" : "#475569", fontStyle: lab.room_name ? "normal" : "italic", cursor: "text" }}
                               title="Click to edit"
                             >
@@ -503,7 +583,7 @@ export default function Labs() {
                             {lab.room_name && (
                               <button
                                 type="button"
-                                onClick={() => isAdmin && saveInlineEdit(lab.id, "room_id", "")}
+                                onClick={() => canEditLab(lab) && saveInlineEdit(lab.id, "room_id", "")}
                                 title="Clear room"
                                 style={{ background: "transparent", border: "none", color: "#64748B", cursor: "pointer", fontSize: "10px", padding: 0, lineHeight: 1 }}
                               >✕</button>
@@ -543,7 +623,7 @@ export default function Labs() {
                         <button
                           onClick={() => handleDelete(lab.id, lab.lab_name)}
                           style={{
-                            display: isAdmin ? "inline-block" : "none", padding: "5px 12px", background: "rgba(220,38,38,0.12)",
+                            display: canEditLab(lab) ? "inline-block" : "none", padding: "5px 12px", background: "rgba(220,38,38,0.12)",
                             border: "1px solid rgba(220,38,38,0.25)", color: "#F87171",
                             borderRadius: "6px", cursor: "pointer", fontSize: "11px", fontWeight: "600",
                             fontFamily: "Sora, sans-serif", whiteSpace: "nowrap",

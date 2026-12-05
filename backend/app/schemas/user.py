@@ -15,6 +15,8 @@ class UserCreate(BaseModel):
     password:   str
     role:       Optional[str] = "admin"
     faculty_id: Optional[int] = None
+    department_id: Optional[int] = None
+    cluster: Optional[int] = None
 
 
 class UserLogin(BaseModel):

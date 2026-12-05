@@ -6,17 +6,23 @@ from fastapi import Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 from app.database.db import get_db
 from app.models.workspace import Workspace
+from app.models.user import User
+from app.routes.auth_routes import get_current_user
 
 
 def get_active_workspace(
     db: Session = Depends(get_db),
-    workspace_id: int = Header(default=9, alias="X-Workspace-ID")
+    current_user: User = Depends(get_current_user),
+    requested_workspace_id: int | None = Header(default=None, alias="X-Workspace-ID"),
 ) -> Workspace:
     """
-    Get or create the active workspace.
-    Defaults to workspace_id=9 if header not provided.
-    Auto-creates workspace if it doesn't exist.
+    Resolve the workspace from the authenticated account. The optional legacy
+    header is accepted only when it matches that account's assigned workspace.
     """
+    workspace_id = current_user.workspace_id
+    if requested_workspace_id is not None and requested_workspace_id != workspace_id:
+        raise HTTPException(403, "Workspace is outside your account scope")
+
     workspace = db.query(Workspace).filter(
         Workspace.id == workspace_id,
         Workspace.is_active == True

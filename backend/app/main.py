@@ -14,6 +14,7 @@ from app.models import Base as ModelsBase
 from app.routes.saved_faculty_tt_routes import router as faculty_tt_router
 
 import time
+import os
 from datetime import datetime
 from fastapi import Request
 from sqlalchemy import text
@@ -85,42 +86,13 @@ from app.routes.auth_routes import get_current_user, require_admin
 # gets created in a single pass instead of two staggered calls.
 Base.metadata.create_all(bind=engine)
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# INLINE SCHEMA MIGRATIONS — idempotent, run once at startup instead of a
-# separate migration script file. Safe to run every restart.
-# ═══════════════════════════════════════════════════════════════════════════════
-try:
-    with engine.connect() as conn:
-        # ✅ NEW: faculty.labs — comma-separated lab names, mirrors `subjects`
-        conn.execute(text(
-            "ALTER TABLE faculty ADD COLUMN IF NOT EXISTS labs VARCHAR"
-        ))
-        conn.execute(text("ALTER TABLE faculty ADD COLUMN IF NOT EXISTS email VARCHAR"))
-        conn.execute(text("ALTER TABLE faculty ADD COLUMN IF NOT EXISTS phone VARCHAR"))
-        conn.execute(text("ALTER TABLE faculty ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id)"))
-        conn.execute(text("ALTER TABLE faculty ADD COLUMN IF NOT EXISTS cluster INTEGER"))
-        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id)"))
-        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS cluster INTEGER"))
-        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE"))
-        conn.execute(text("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id)"))
-        conn.execute(text("ALTER TABLE labs ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id)"))
-        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_faculty_email ON faculty (lower(email)) WHERE email IS NOT NULL AND email <> ''"))
-        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(20)"))
-        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS photo TEXT"))
-        # ✅ CLEANUP: faculty assignment on labs is no longer stored at all —
-        # it's derived from faculty.labs instead. Dropping these columns
-        # loses any faculty assignments made via the old Labs-page picker;
-        # re-enter them via each faculty's new Labs field on the Faculty page.
-        conn.execute(text(
-            "ALTER TABLE labs DROP COLUMN IF EXISTS faculty_id"
-        ))
-        conn.execute(text(
-            "ALTER TABLE labs DROP COLUMN IF EXISTS faculty_ids"
-        ))
-        conn.commit()
-    print("[INFO] faculty.labs column verified, labs.faculty_id/faculty_ids dropped ✓")
-except Exception as e:
-    print(f"[WARNING] Could not run schema migrations: {e}")
+# Keep legacy installations in the default workspace while upgrading the
+# schema before routes begin serving requests.
+from app.database.scoping_migration import run_scoping_migration
+run_scoping_migration(engine)
+
+# Legacy column upgrades (faculty, users, rooms, labs, sections, etc.) are
+# handled safely via existence checks inside run_scoping_migration() above.
 
 # Optional routes
 _has_lab_routes = False
@@ -182,12 +154,10 @@ app = FastAPI(
 # ✅ CORS MIDDLEWARE MUST BE HERE (immediately after app = FastAPI)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origins=[origin.strip() for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",") if origin.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -341,9 +311,6 @@ if _has_additional_classes:
     app.include_router(additional_class_routes.router)
     print("[SUCCESS] ✓ Additional classes routes registered!")
 
-if _has_faculty_tt:
-    app.include_router(saved_faculty_tt_routes.router)
-    print("[SUCCESS] ✓ Faculty timetable routes registered!")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # HEALTH CHECK & STATUS ENDPOINTS
@@ -394,27 +361,6 @@ async def health_check(db = None):
             "database": "error",
             "error": str(e)
         }
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# STATS ENDPOINT (For Admin Overview Page)
-# ═══════════════════════════════════════════════════════════════════════════════
-
-@app.get("/stats")
-async def get_stats(db: Session = Depends(get_db), _u = Depends(get_current_user)):
-    """Get system statistics - Faculty, Rooms, Sections, Subjects count"""
-    try:
-        logger.info("[STATS] Stats requested")
-        stats = {
-            "faculty": db.query(Faculty).count(),
-            "rooms": db.query(Room).count(),
-            "sections": db.query(Section).count(),
-            "subjects": db.query(Subject).count(),
-        }
-        logger.info(f"[OK] Stats retrieved: {stats}")
-        return stats
-    except Exception as e:
-        logger.error(f"[ERROR] Error getting stats: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # METRICS ENDPOINTS (Phase 3 - Operations)
