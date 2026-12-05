@@ -25,25 +25,28 @@ def get_active_workspace(
 
     workspace = db.query(Workspace).filter(
         Workspace.id == workspace_id,
-        Workspace.is_active == True
     ).first()
-    
-    if not workspace:
-        # Auto-create default workspace
-        workspace = Workspace(
-            id=workspace_id,
-            name=f"Workspace {workspace_id}",
-            description="Auto-created default workspace",
-            is_active=True
-        )
-        db.add(workspace)
-        try:
-            db.commit()
-            db.refresh(workspace)
-            print(f"[INFO] Created workspace {workspace_id}")
-        except Exception as e:
-            db.rollback()
-            print(f"[ERROR] Failed to create workspace: {e}")
-            raise HTTPException(500, "Failed to create workspace")
-    
+
+    if workspace:
+        if not workspace.is_active:
+            raise HTTPException(403, "Workspace is inactive")
+        return workspace
+
+    # Auto-create default workspace
+    workspace = Workspace(
+        id=workspace_id,
+        name=f"Workspace {workspace_id}",
+        description="Auto-created default workspace",
+        is_active=True
+    )
+    db.add(workspace)
+    try:
+        db.commit()
+        db.refresh(workspace)
+        print(f"[INFO] Created workspace {workspace_id}")
+    except Exception as e:
+        db.rollback()
+        print(f"[ERROR] Failed to create workspace: {e}")
+        raise HTTPException(500, "Failed to create workspace")
+
     return workspace

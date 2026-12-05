@@ -14,6 +14,7 @@ export default function Login() {
   const [success, setSuccess] = useState("");
   const [mounted, setMounted] = useState(false);
   const [focused, setFocused] = useState("");
+  const [showForgotHint, setShowForgotHint] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => setMounted(true), 30);
@@ -25,7 +26,8 @@ export default function Login() {
 
     const token = localStorage.getItem("token");
     const userRole = localStorage.getItem("userRole");
-    if (token && userRole) navigate("/dashboard", { replace: true });
+    const isAuth = localStorage.getItem("isAuthenticated") === "true";
+    if (isAuth && token && userRole) navigate("/dashboard", { replace: true });
 
     return () => clearTimeout(t);
   }, [navigate, location]);
@@ -75,7 +77,7 @@ export default function Login() {
       <style>{CSS}</style>
 
       {/* ── RIGHT: visual panel ── */}
-      <div style={S.visualSide}>
+      <div className="visual-hide" style={S.visualSide}>
         <div style={S.bgPhoto} />
         <Link to="/" style={{ ...S.brandFixed, flexDirection: "column", alignItems: "flex-start", gap: "6px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "9px" }}>
@@ -148,8 +150,19 @@ export default function Login() {
             <div style={{ ...S.field, ...(mounted ? S.item(4) : S.itemHidden) }}>
               <div style={S.rowBetween}>
                 <label htmlFor="login-password" style={{ ...S.label, marginBottom: 0, color: focused === "pw" ? "#EAB308" : "#64748B" }}>Password</label>
-                <span style={S.link}>Forgot?</span>
+                <button
+                  type="button"
+                  onClick={() => setShowForgotHint(v => !v)}
+                  style={{ ...S.link, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit" }}
+                >
+                  Forgot?
+                </button>
               </div>
+              {showForgotHint && (
+                <div style={{ marginTop: "6px", padding: "8px 10px", borderRadius: "8px", background: "rgba(234,179,8,0.08)", border: "1px solid rgba(234,179,8,0.25)", color: "#FDE68A", fontSize: "12px", lineHeight: 1.4 }}>
+                  Passwords are reset by your institution administrator. Ask your Admin to issue a temporary password in Admin → Users.
+                </div>
+              )}
               <div style={{ position: "relative", marginTop: "7px" }}>
                 <input
                   id="login-password"

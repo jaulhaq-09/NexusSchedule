@@ -1,7 +1,16 @@
 import React, { useState, useEffect } from "react";
 import API from "../services/api";
 import OCRTableUpload from "../components/OCRTableUpload";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+
+const formatApiErr = (detail, fallback = "Request failed") => {
+  if (!detail) return fallback;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail.map(d => d?.msg || d?.message || JSON.stringify(d)).join(", ") || fallback;
+  }
+  return detail.message || JSON.stringify(detail);
+};
 
 const useScrollToTop = () => {
   const { pathname } = useLocation();
@@ -75,6 +84,7 @@ const injectFonts = () => {
 export default function Labs() {
   useScrollToTop();
   injectFonts();
+  const navigate = useNavigate();
 
   const [labs, setLabs] = useState([]);
   const [facultyList, setFacultyList] = useState([]);
@@ -194,7 +204,7 @@ export default function Labs() {
       showToast(`✓ Lab "${name}" added successfully`);
     } catch (err) {
       console.error("Failed to add lab:", err);
-      setNewLabErr(err.response?.data?.detail || "Failed to add lab");
+      setNewLabErr(formatApiErr(err.response?.data?.detail, "Failed to add lab"));
     }
   };
 
@@ -232,19 +242,23 @@ export default function Labs() {
       showToast("✓ Lab updated");
     } catch (err) {
       console.error("Failed to update lab:", err);
-      showToast("Update failed", "error");
+      showToast(formatApiErr(err.response?.data?.detail, "Update failed"), "error");
       fetchLabs();
     }
   };
 
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
   const handleDelete = async (id, name) => {
     try {
       await API.delete(`/labs/${id}`);
+      setDeleteTarget(null);
       fetchLabs();
       showToast(`"${name}" deleted`);
     } catch (err) {
       console.error("Failed to delete lab:", err);
-      showToast("Delete failed", "error");
+      setDeleteTarget(null);
+      showToast(formatApiErr(err.response?.data?.detail, "Delete failed"), "error");
     }
   };
 
@@ -256,7 +270,7 @@ export default function Labs() {
       showToast(`All labs deleted (${response.data.deleted})`);
     } catch (err) {
       console.error("Failed to reset:", err);
-      showToast(err.response?.data?.detail || "Reset failed", "error");
+      showToast(formatApiErr(err.response?.data?.detail, "Reset failed"), "error");
     } finally {
       setResetting(false);
       setShowResetConfirm(false);
@@ -621,7 +635,7 @@ export default function Labs() {
                       {/* Actions — Delete only, no Edit button */}
                       <td style={{ padding: "10px 14px" }}>
                         <button
-                          onClick={() => handleDelete(lab.id, lab.lab_name)}
+                          onClick={() => setDeleteTarget({ id: lab.id, name: lab.lab_name })}
                           style={{
                             display: canEditLab(lab) ? "inline-block" : "none", padding: "5px 12px", background: "rgba(220,38,38,0.12)",
                             border: "1px solid rgba(220,38,38,0.25)", color: "#F87171",
@@ -638,6 +652,23 @@ export default function Labs() {
           </table>
         </div>
       </div>
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999 }} onClick={() => setDeleteTarget(null)}>
+          <div onClick={e => e.stopPropagation()} style={{ background: "rgba(15,23,42,0.95)", border: "1px solid rgba(239,68,68,0.35)", borderRadius: "16px", padding: "28px", width: "380px", maxWidth: "92vw", textAlign: "center" }}>
+            <div style={{ fontSize: "36px", marginBottom: "10px" }}>🗑️</div>
+            <h3 style={{ margin: "0 0 8px", color: "#F0EDE8", fontSize: "17px" }}>Delete Lab?</h3>
+            <p style={{ margin: "0 0 20px", color: "#94A3B8", fontSize: "13px" }}>
+              Delete <strong style={{ color: "#EAB308" }}>"{deleteTarget.name}"</strong>? This cannot be undone.
+            </p>
+            <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
+              <button onClick={() => setDeleteTarget(null)} style={{ padding: "9px 18px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", color: "#94A3B8", borderRadius: "8px", cursor: "pointer", fontWeight: "600", fontSize: "12px" }}>Cancel</button>
+              <button onClick={() => handleDelete(deleteTarget.id, deleteTarget.name)} style={{ padding: "9px 18px", background: "#DC2626", border: "none", color: "#fff", borderRadius: "8px", cursor: "pointer", fontWeight: "700", fontSize: "12px" }}>Yes, Delete</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* OCR Import Modal */}
       {showImportModal && (
@@ -659,7 +690,7 @@ export default function Labs() {
         gap: '20px'
       }}>
         <button
-          onClick={() => window.location.href = '/subjects'}
+          onClick={() => navigate('/subjects')}
           title="Previous: Subjects"
           style={{
             width: '38px',
@@ -681,7 +712,7 @@ export default function Labs() {
           ←
         </button>
         <button
-          onClick={() => window.location.href = '/rooms'}
+          onClick={() => navigate('/rooms')}
           title="Next: Rooms"
           style={{
             width: '38px',

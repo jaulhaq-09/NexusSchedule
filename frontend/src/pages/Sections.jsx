@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import API from "../services/api";
 import QuickReset from "../components/QuickReset";
 import OCRTableUpload from "../components/OCRTableUpload";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 // ✅ ADD THIS HOOK (Auto scroll to top)
 const useScrollToTop = () => {
@@ -20,6 +20,7 @@ const CLUSTER_COLORS = { 1: "#EAB308", 2: "#10B981", 3: "#3B82F6", 4: "#8B5CF6",
 export default function Sections() {
 
   useScrollToTop();  // ✅ ADD THIS LINE
+  const navigate = useNavigate();
 
   const [sections, setSections] = useState([]);
   const [name, setName] = useState("");
@@ -46,20 +47,22 @@ export default function Sections() {
   const [departments, setDepartments] = useState([]);
   const [deptId, setDeptId] = useState(String((() => { try { return JSON.parse(localStorage.getItem("user") || "{}").department_id ?? ""; } catch { return ""; } })()));
 
-  const showToast = (msg, type = "success") => {
+  const showToast = useCallback((msg, type = "success") => {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 3000);
-  };
+  }, []);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try { const r = await API.get("/sections"); setSections(r.data || []); }
     catch { showToast("Failed to load sections", "error"); }
-  };
+  }, [showToast]);
 
   useEffect(() => {
-    load();
-    API.get("/departments").then(r => setDepartments(r.data || [])).catch(() => { });
-  }, []);
+    let active = true;
+    API.get("/sections").then(r => { if (active) setSections(r.data || []); }).catch(() => { if (active) showToast("Failed to load sections", "error"); });
+    API.get("/departments").then(r => { if (active) setDepartments(r.data || []); }).catch(() => { });
+    return () => { active = false; };
+  }, [showToast]);
 
   const validate = () => {
     const e = {};
@@ -400,6 +403,7 @@ export default function Sections() {
                     </div>
                   )}
 
+                  <div style={{ overflowX: "auto" }}>
                   <table>
                     <thead>
                       <tr>
@@ -500,6 +504,7 @@ export default function Sections() {
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               );
             })
@@ -514,7 +519,7 @@ export default function Sections() {
           gap: '20px'
         }}>
           <button
-            onClick={() => window.location.href = '/rooms'}
+            onClick={() => navigate('/rooms')}
             title="Previous: Rooms"
             style={{
               width: '38px',
@@ -536,7 +541,7 @@ export default function Sections() {
             ←
           </button>
           <button
-            onClick={() => window.location.href = '/timetable'}
+            onClick={() => navigate('/timetable')}
             title="Next: Timetable"
             style={{
               width: '38px',
@@ -599,6 +604,7 @@ export default function Sections() {
       {showReset && (
         <QuickReset
           target="sections"
+          onClose={() => setShowReset(false)}
           onComplete={() => {
             setShowReset(false);
             load(); // or whatever your load function is called

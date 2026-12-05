@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 
 const startOf = (time) => (time || "").split("-")[0].trim();
 
@@ -18,11 +18,6 @@ export default function ConflictResolutionModal({
 }) {
   const [selections, setSelections] = useState({}); // key -> new facultyId
   const [moves, setMoves] = useState({});           // key -> { day, time }
-
-  useEffect(() => {
-    setSelections({});
-    setMoves({});
-  }, [conflictDetails]);
 
   const conflictKey = (c) => `${c.day}|${c.time}|${c.facultyName}`;
 
@@ -48,17 +43,46 @@ export default function ConflictResolutionModal({
       if (!isAdjacent(ti + k - 1, ti + k)) return false;
     }
     const times = PERIOD_SLOTS.slice(ti, ti + span).map(p => p.time);
+    const myKey = conflictKey(c);
     const occupied = data.some(e =>
       e !== entry &&
       e.day === day &&
       covered(e.time, e.span).some(t => times.includes(t))
     );
     if (occupied) return false;
-    const selFacId = selections[conflictKey(c)];
+    const movedBySibling = Object.entries(moves).some(([k, mv]) => {
+      if (k === myKey || mv.day !== day) return false;
+      const sib = conflictDetails.find(sc => conflictKey(sc) === k);
+      const sibEntry = sib ? findEntry(sib) : null;
+      return covered(mv.time, sibEntry?.span || 1).some(t => times.includes(t));
+    });
+    if (movedBySibling) return false;
+    const selFacId = selections[myKey];
     const chosenFac = selFacId && facultyList.find(f => String(f.id || f._id) === String(selFacId));
-    const facNameToCheck = chosenFac ? chosenFac.name : c.facultyName;
-    if (isBusyElsewhere && isBusyElsewhere(facNameToCheck, day, time, span, chosenFac ? Number(chosenFac.id || chosenFac._id) : null)) {
-      return false;
+    if (isBusyElsewhere) {
+      if (chosenFac) {
+        if (isBusyElsewhere(chosenFac.name, day, time, span, Number(chosenFac.id || chosenFac._id))) {
+          return false;
+        }
+      }
+      const units = entry?.isBatchSplit ? [entry.batchA || {}, entry.batchB || {}] : (entry ? [entry] : [{ facultyName: c.facultyName }]);
+      for (const u of units) {
+        const unitIds = Array.isArray(u.faculty_ids) ? u.faculty_ids : (u.faculty_id != null ? [u.faculty_id] : []);
+        const unitNames = (u.facultyName || "").split("/").map(n => n.trim()).filter(n => n && n !== "-" && n !== "—");
+        if (unitIds.length > 0) {
+          for (let i = 0; i < unitIds.length; i++) {
+            const fid = unitIds[i];
+            const fname = unitNames[i] || unitNames[0] || facultyList.find(f => String(f.id || f._id) === String(fid))?.name || "";
+            if (chosenFac && fname === c.facultyName) continue;
+            if (isBusyElsewhere(fname, day, time, span, Number(fid))) return false;
+          }
+        } else {
+          for (const fname of unitNames) {
+            if (chosenFac && fname === c.facultyName) continue;
+            if (isBusyElsewhere(fname, day, time, span, null)) return false;
+          }
+        }
+      }
     }
     if (isRoomBusy) {
       const units = entry?.isBatchSplit ? [entry.batchA || {}, entry.batchB || {}] : [entry];
@@ -100,7 +124,7 @@ export default function ConflictResolutionModal({
             const entry = findEntry(c);
             const mv = moves[key];
             const selFacId = selections[key] || "";
-            const isFacultyMatch = facultyList.some(f => f.name === c.facultyName);
+            const isFacultyMatch = facultyList.some(f => (f.name || "").trim().toLowerCase() === (c.facultyName || "").trim().toLowerCase());
             const span = entry?.span || 1;
             const currentDay = mv ? mv.day : c.day;
             const currentTime = mv ? mv.time : c.time;

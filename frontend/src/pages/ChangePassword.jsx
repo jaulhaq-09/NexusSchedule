@@ -1,12 +1,24 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import API from "../services/api";
 
 export default function ChangePassword() {
+  const navigate = useNavigate();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const handleLogout = () => {
+    localStorage.removeItem("token");
+    localStorage.removeItem("role");
+    localStorage.removeItem("userRole");
+    localStorage.removeItem("user");
+    localStorage.removeItem("isAuthenticated");
+    localStorage.removeItem("userEmail");
+    navigate("/login", { replace: true });
+  };
 
   const submit = async () => {
     setErr("");
@@ -14,13 +26,18 @@ export default function ChangePassword() {
     if (next !== confirm) return setErr("New passwords do not match");
     setSaving(true);
     try {
-      await API.post("/auth/change-password", { current_password: current, new_password: next });
+      const res = await API.post("/auth/change-password", { current_password: current, new_password: next });
+      if (res.data?.access_token) {
+        localStorage.setItem("token", res.data.access_token);
+      }
       try {
-        const u = JSON.parse(localStorage.getItem("user") || "{}");
+        const u = res.data?.user || JSON.parse(localStorage.getItem("user") || "{}");
         u.must_change_password = false;
         localStorage.setItem("user", JSON.stringify(u));
-      } catch (e) {}
-      window.location.href = "/dashboard";
+      } catch {
+        // ignore storage parse failure
+      }
+      navigate("/dashboard", { replace: true });
     } catch (e) {
       setErr(e.response?.data?.detail || "Could not change password");
     } finally {
@@ -38,7 +55,16 @@ export default function ChangePassword() {
   return (
     <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", fontFamily: "Sora, sans-serif", padding: "20px" }}>
       <div style={{ width: "100%", maxWidth: "400px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(234,179,8,0.25)", borderRadius: "16px", padding: "32px" }}>
-        <h2 style={{ margin: "0 0 6px", fontSize: "20px", color: "#EAB308" }}>Set a new password</h2>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+          <h2 style={{ margin: 0, fontSize: "20px", color: "#EAB308" }}>Set a new password</h2>
+          <button
+            type="button"
+            onClick={handleLogout}
+            style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.15)", color: "#94A3B8", borderRadius: "8px", padding: "5px 10px", fontSize: "11px", cursor: "pointer", fontFamily: "Sora, sans-serif" }}
+          >
+            Log out
+          </button>
+        </div>
         <p style={{ margin: "0 0 22px", fontSize: "13px", color: "#94A3B8" }}>Your administrator gave you a first password. Choose your own to continue.</p>
 
         <label style={lab}>Current (first) password</label>

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import API from "../services/api";
 import QuickReset from "../components/QuickReset";
 import OCRTableUpload from "../components/OCRTableUpload";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 // ✅ ADD THIS HOOK (Auto scroll to top)
 const useScrollToTop = () => {
@@ -24,6 +24,8 @@ const typeColor = (t) => {
 
 export default function Rooms() {
   useScrollToTop();  // ✅ ADD THIS LINE
+  const navigate = useNavigate();
+  const [clusterVersion, setClusterVersion] = useState(0);
 
   const [rooms, setRooms] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -56,9 +58,12 @@ export default function Rooms() {
   const [showOCR, setShowOCR] = useState(false);
   const [showReset, setShowReset] = useState(false);
 
-  const showToast = (msg, type = "success") => { setToast({ msg, type }); setTimeout(() => setToast(null), 3000); };
+  const showToast = useCallback((msg, type = "success") => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 3000);
+  }, []);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       const [r, d] = await Promise.all([
         API.get("/rooms"),
@@ -68,9 +73,20 @@ export default function Rooms() {
       setDepartments(d.data || []);
     }
     catch { showToast("Failed to load rooms", "error"); }
-  };
+  }, [showToast]);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      API.get("/rooms"),
+      API.get("/departments").catch(() => ({ data: [] })),
+    ]).then(([r, d]) => {
+      if (!active) return;
+      setRooms(r.data || []);
+      setDepartments(d.data || []);
+    }).catch(() => { if (active) showToast("Failed to load rooms", "error"); });
+    return () => { active = false; };
+  }, [showToast]);
 
   const validate = () => {
     const e = {};
@@ -129,6 +145,7 @@ export default function Rooms() {
       showToast("Room updated");
     } catch (err) {
       showToast(err.response?.data?.detail || "Update failed", "error");
+      setClusterVersion(v => v + 1);
       load();
     }
   };
@@ -258,7 +275,9 @@ export default function Rooms() {
             <button
               onClick={() => setShowReset(true)}
               style={{
-                display: "none",
+                display: canManage ? "inline-flex" : "none",
+                alignItems: "center",
+                gap: "4px",
                 padding: "6px 12px",
                 background: "rgba(239,68,68,0.15)",
                 color: "#F87171",
@@ -354,6 +373,7 @@ export default function Rooms() {
           {filtered.length === 0 ? (
             <div className="es"><div className="ei">🏫</div><p>{search ? "No match" : "No rooms yet"}</p></div>
           ) : (
+            <div style={{ overflowX: "auto" }}>
             <table>
               <thead><tr><th>#</th><th>Room</th><th>Department</th><th>Cluster</th><th>Type</th><th>Capacity</th><th>Actions</th></tr></thead>
               <tbody>
@@ -405,7 +425,7 @@ export default function Rooms() {
                           disabled={!isAdmin}
                           placeholder="All"
                           defaultValue={r.cluster ?? ""}
-                          key={`rm-cl-${r.id}-${r.cluster}`}
+                          key={`rm-cl-${r.id}-${r.cluster}-${clusterVersion}`}
                           onBlur={e => {
                             const nextVal = e.target.value.trim();
                             const curVal = r.cluster != null ? String(r.cluster) : "";
@@ -457,6 +477,7 @@ export default function Rooms() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
 
@@ -468,7 +489,7 @@ export default function Rooms() {
           gap: '20px'
         }}>
           <button
-            onClick={() => window.location.href = '/labs'}
+            onClick={() => navigate('/labs')}
             title="Previous: Labs"
             style={{
               width: '38px',
@@ -490,7 +511,7 @@ export default function Rooms() {
             ←
           </button>
           <button
-            onClick={() => window.location.href = '/sections'}
+            onClick={() => navigate('/sections')}
             title="Next: Sections"
             style={{
               width: '38px',
@@ -542,6 +563,7 @@ export default function Rooms() {
       {showReset && (
         <QuickReset
           target="rooms"
+          onClose={() => setShowReset(false)}
           onComplete={() => {
             setShowReset(false);
             load(); // or whatever your load function is called

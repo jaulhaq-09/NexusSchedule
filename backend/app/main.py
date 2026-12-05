@@ -6,8 +6,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from fastapi import FastAPI, HTTPException, APIRouter
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+import re
 
 from app.database.db import Base, engine, test_connection
 from app.models import Base as ModelsBase
@@ -69,7 +71,6 @@ from app.routes import (
     subject_routes,
     room_routes, 
     section_routes, 
-    timeslot_routes,
     timetable_routes, 
     admin_routes,
     institution_config_routes,
@@ -201,40 +202,44 @@ async def shutdown():
 async def log_requests(request: Request, call_next):
     """Log all HTTP requests and responses + track metrics"""
     from app.services.metrics_service import metrics_service
-    
+
     start_time = time.time()
-    
-    # Record request in metrics
-    metrics_service.record_request(request.method, request.url.path)
-    
+    raw_path = request.url.path
+
     # Log request (✓ FIXED: > instead of →)
-    logger.info(f"> {request.method} {request.url.path}")
-    
+    logger.info(f"> {request.method} {raw_path}")
+
     try:
         response = await call_next(request)
         process_time = time.time() - start_time
-        
-        # Record response time and status
-        metrics_service.record_response_time(request.url.path, process_time)
-        
+        route = request.scope.get("route")
+        norm_path = getattr(route, "path", None) or re.sub(r"/\d+(?=/|$)", "/{id}", raw_path)
+
+        metrics_service.record_request(request.method, norm_path)
+        metrics_service.record_response_time(norm_path, process_time)
+        if response.status_code >= 400:
+            metrics_service.record_error(norm_path, f"HTTP {response.status_code}")
+
         # Log response (✓ FIXED: < instead of ←)
         logger.info(
-            f"< {request.method} {request.url.path} | "
+            f"< {request.method} {raw_path} | "
             f"Status: {response.status_code} | "
             f"Time: {process_time:.2f}s"
         )
-        
+
         return response
-    
+
     except Exception as e:
         process_time = time.time() - start_time
-        
-        # Record error in metrics
-        metrics_service.record_error(request.url.path, str(e))
-        
+        route = request.scope.get("route")
+        norm_path = getattr(route, "path", None) or re.sub(r"/\d+(?=/|$)", "/{id}", raw_path)
+
+        metrics_service.record_request(request.method, norm_path)
+        metrics_service.record_error(norm_path, str(e))
+
         # Log error (✓ FIXED: [ERROR] instead of ❌)
         logger.error(
-            f"[ERROR] {request.method} {request.url.path} | "
+            f"[ERROR] {request.method} {raw_path} | "
             f"Error: {str(e)} | "
             f"Time: {process_time:.2f}s",
             exc_info=True
@@ -259,7 +264,6 @@ app.include_router(faculty_routes.router)
 app.include_router(subject_routes.router)
 app.include_router(room_routes.router)
 app.include_router(section_routes.router)
-app.include_router(timeslot_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(department_routes.router)
 from app.routes import teaching_routes
@@ -340,11 +344,12 @@ def get_db():
         db.close()
 
 @app.get("/health")
-async def health_check(db = None):
+async def health_check(db: Session = Depends(get_db)):
     """Health check endpoint with database verification"""
     try:
+        db.execute(text("SELECT 1"))
         logger.info("[OK] Health check passed")
-        
+
         return {
             "status": "healthy",
             "timestamp": datetime.now().isoformat(),
@@ -353,14 +358,17 @@ async def health_check(db = None):
         }
     except Exception as e:
         logger.error(f"[ERROR] Health check failed: {str(e)}")
-        
-        return {
-            "status": "unhealthy",
-            "timestamp": datetime.now().isoformat(),
-            "service": "AI Timetable Generator",
-            "database": "error",
-            "error": str(e)
-        }
+
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "timestamp": datetime.now().isoformat(),
+                "service": "AI Timetable Generator",
+                "database": "error",
+                "error": str(e)
+            },
+        )
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # METRICS ENDPOINTS (Phase 3 - Operations)

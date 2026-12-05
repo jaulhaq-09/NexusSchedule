@@ -16,11 +16,13 @@ class AuditService:
         description: str,
         data_before: Optional[Dict] = None,
         data_after: Optional[Dict] = None,
-        workspace_id: int = 9,
+        workspace_id: Optional[int] = None,
         performed_by_user_id: Optional[int] = None,
     ):
         """Log an action to audit trail"""
-        
+        if workspace_id is None:
+            raise ValueError("workspace_id is required when recording an audit log")
+
         try:
             audit_entry = AuditLog(
                 action=action,
@@ -44,31 +46,3 @@ class AuditService:
         except Exception as e:
             logger.error(f"❌ Failed to log audit entry: {str(e)}")
             db.rollback()
-
-# Convenience functions
-def log_timetable_generated(db: Session, timetable_id: int, semester: str, year: int):
-    AuditService.log_action(
-        db=db,
-        action="GENERATE_TIMETABLE",
-        entity_type="TIMETABLE",
-        entity_id=timetable_id,
-        description=f"Timetable generated for {semester} {year}"
-    )
-
-def log_timetable_saved(db: Session, timetable_id: int, name: str):
-    AuditService.log_action(
-        db=db,
-        action="SAVE_TIMETABLE",
-        entity_type="TIMETABLE",
-        entity_id=timetable_id,
-        description=f"Timetable saved as '{name}'"
-    )
-
-def log_faculty_created(db: Session, faculty_id: int, name: str):
-    AuditService.log_action(
-        db=db,
-        action="CREATE_FACULTY",
-        entity_type="FACULTY",
-        entity_id=faculty_id,
-        description=f"Faculty '{name}' created"
-    )

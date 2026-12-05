@@ -234,6 +234,7 @@ def run_scoping_migration(engine) -> None:
             ("users", "department_id", "INTEGER REFERENCES departments(id)"),
             ("users", "cluster", "INTEGER"),
             ("users", "must_change_password", "BOOLEAN DEFAULT FALSE"),
+            ("users", "token_version", "INTEGER NOT NULL DEFAULT 0"),
             ("users", "phone", "VARCHAR(20)"),
             ("users", "photo", "TEXT"),
             ("faculty", "department_id", "INTEGER REFERENCES departments(id)"),
@@ -608,6 +609,7 @@ def run_scoping_migration(engine) -> None:
             ("saved_timetables", "fk_saved_timetables_section_id", "section_id", "sections", "id", "ON DELETE RESTRICT"),
             ("saved_timetables", "fk_saved_timetables_room_id", "room_id", "rooms", "id", "ON DELETE RESTRICT"),
             ("teaching_assignments", "fk_teaching_assignments_section_id", "section_id", "sections", "id", "ON DELETE CASCADE"),
+            ("audit_logs", "fk_audit_logs_performed_by_user_id", "performed_by_user_id", "users", "id", "ON DELETE SET NULL"),
         )
         for table, constraint_name, col, ref_table, ref_col, on_delete in fk_specs:
             if _has_constraint(conn, table, constraint_name):

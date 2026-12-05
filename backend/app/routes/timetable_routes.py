@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, Body, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
-from typing import Optional, List
+from typing import Optional
 import json
 
 from app.database.db import SessionLocal
@@ -10,15 +10,12 @@ from app.models.subject import Subject
 from app.models.faculty import Faculty
 from app.models.room import Room
 from app.utils.logger import logger
-from app.services.audit_service import AuditService
-from app.routes.auth_routes import get_current_user, require_editor, in_scope
+from app.routes.auth_routes import get_current_user
 from app.models.user import User
-from app.services.schedule_validation_service import lock_workspace_schedule, validate_section_timetable, validate_room_capacity
 from sqlalchemy import or_
 
-# ── Two routers: one for the generator, one for saved timetables ──
-router         = APIRouter(prefix="/timetable", dependencies=[Depends(get_current_user)])
-saved_router   = APIRouter(prefix="/timetables", dependencies=[Depends(get_current_user)])
+# ── Timetable read-only views /timetable/... ──
+router = APIRouter(prefix="/timetable", dependencies=[Depends(get_current_user)])
 
 
 def _entry_units(entry):
@@ -105,6 +102,7 @@ def view(day: Optional[str] = None, db: Session = Depends(get_db), me: User = De
                     "room":        room.room_name if room else None,
                     "day":         entry_day,
                     "time":        entry.get("time"),
+                    "span":        max(1, int(entry.get("span", 1) or 1)),
                     "is_lab":      bool(entry.get("isLab")),
                     "cluster":     row.cluster,
                     "semester":    row.semester,
@@ -121,122 +119,6 @@ def view(day: Optional[str] = None, db: Session = Depends(get_db), me: User = De
         return result
     except Exception as e:
         logger.error(f"❌ Error viewing timetable: {str(e)}")
-        raise
-
-# ─────────────────────────────────────────────────────────────
-# SAVED TIMETABLES CRUD  /timetables/...
-# ─────────────────────────────────────────────────────────────
-
-@saved_router.get("/")
-def list_saved(db: Session = Depends(get_db), me: User = Depends(get_current_user)):
-    """Return all saved timetables, ordered newest first."""
-    logger.info("📋 Fetching all saved timetables")
-    try:
-        query = db.query(SavedTimetable).filter(SavedTimetable.workspace_id == me.workspace_id)
-        if me.role != "admin":
-            if me.department_id is None:
-                return []
-            query = query.filter(SavedTimetable.department_id == me.department_id)
-            if me.cluster is not None:
-                query = query.filter(SavedTimetable.cluster == me.cluster)
-        rows = query.order_by(SavedTimetable.id.desc()).all()
-        logger.info(f"✅ Found {len(rows)} saved timetables")
-        return [_serialize(r) for r in rows]
-    except Exception as e:
-        logger.error(f"❌ Error fetching saved timetables: {str(e)}")
-        raise
-
-
-@saved_router.post("/")
-def create_saved(data: dict = Body(...), db: Session = Depends(get_db), me: User = Depends(require_editor)):
-    """Save a generated timetable with its config."""
-    logger.info(f"💾 Saving new timetable '{data.get('label', 'Untitled')}'")
-    try:
-        section = db.query(Section).filter(
-            Section.id == data.get("section_id"), Section.workspace_id == me.workspace_id
-        ).first()
-        if not section:
-            raise HTTPException(400, "Select a section from your workspace")
-        if not in_scope(me, section.department_id, section.cluster, section.workspace_id):
-            raise HTTPException(403, "This section is outside your department/cluster")
-        academic_year = (data.get("academic_year") or "").strip()
-        lock_workspace_schedule(db, me.workspace_id)
-        validate_room_capacity(db, me.workspace_id, data.get("room_id"), data.get("total_students"))
-        normalized = validate_section_timetable(
-            db, me, section, data.get("room_id"), data.get("timetable_data"),
-            academic_year, data.get("semester"),
-        )
-        row = SavedTimetable(
-            workspace_id=me.workspace_id,
-            label          = data.get("label", ""),
-            section_id     = section.id,
-            room_id        = data.get("room_id"),
-            total_students = str(data.get("total_students", "")),
-            wef            = data.get("wef", ""),
-            timetable_data = json.dumps(normalized),
-            subject_config = json.dumps(data.get("subject_config", [])),
-            lab_config     = json.dumps(data.get("lab_config", [])),
-            pinned_slots   = json.dumps(data.get("pinned_slots", {})),
-            department_id  = section.department_id,
-            cluster        = section.cluster,
-            academic_year  = academic_year,
-            semester       = section.semester,
-            type           = "section",
-        )
-        (db.query(SavedTimetable)
-           .filter(
-               SavedTimetable.workspace_id == me.workspace_id,
-               SavedTimetable.section_id == section.id,
-               SavedTimetable.academic_year == academic_year,
-               SavedTimetable.semester == section.semester,
-               SavedTimetable.is_archived.isnot(True),
-               or_(SavedTimetable.type == "section", SavedTimetable.type.is_(None)),
-           )
-           .update({"is_archived": True}, synchronize_session=False))
-        db.add(row)
-        db.commit()
-        db.refresh(row)
-        
-        logger.info(f"✅ Timetable saved with ID #{row.id} (label: '{row.label}')")
-        
-        # ⭐ LOG TO AUDIT TRAIL (IMPORTANT ACTION)
-        try:
-            AuditService.log_action(
-                db=db,
-                action="SAVE_TIMETABLE",
-                entity_type="TIMETABLE",
-                entity_id=row.id,
-                description=f"Timetable saved as '{row.label}' for section {row.section_id}",
-                workspace_id=me.workspace_id,
-                performed_by_user_id=me.id
-            )
-        except Exception as audit_error:
-            logger.error(f"Audit logging failed for saved timetable {row.id}: {audit_error}")
-        
-        return _serialize(row)
-    except Exception as e:
-        logger.error(f"❌ Failed to save timetable: {str(e)}")
-        raise
-
-
-@saved_router.get("/{id}")
-def get_saved(id: int, db: Session = Depends(get_db), me: User = Depends(get_current_user)):
-    """Get a specific saved timetable."""
-    logger.info(f"📖 Fetching saved timetable #{id}")
-    try:
-        row = db.query(SavedTimetable).filter(SavedTimetable.id == id, SavedTimetable.workspace_id == me.workspace_id).first()
-        if not row:
-            logger.warning(f"⚠️ Saved timetable #{id} not found")
-            raise HTTPException(status_code=404, detail="Not found")
-        if not in_scope(me, row.department_id, row.cluster, row.workspace_id):
-            raise HTTPException(status_code=403, detail="Outside your department/cluster")
-        lock_workspace_schedule(db, me.workspace_id)
-        logger.info(f"✅ Saved timetable #{id} retrieved (label: '{row.label}')")
-        return _serialize(row)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"❌ Error fetching saved timetable #{id}: {str(e)}")
         raise
 
 
@@ -328,9 +210,7 @@ def today_workload(day: Optional[str] = None, db: Session = Depends(get_db), me:
                         if subject_name:
                             workload[key]["subjects"].add(subject_name)
                         if section:
-                            workload[key]["sections"].add(
-                                f"{row.department_id}:{row.cluster}:{section.id}:{section.section_name}"
-                            )
+                            workload[key]["sections"].add(section.section_name)
 
         result = [
             {**v, "subjects": sorted(v["subjects"]), "sections": sorted(v["sections"])}
@@ -341,67 +221,3 @@ def today_workload(day: Optional[str] = None, db: Session = Depends(get_db), me:
     except Exception as e:
         logger.error(f"❌ Error computing today's workload: {str(e)}")
         raise
-
-
-@saved_router.delete("/{id}")
-def delete_saved(id: int, db: Session = Depends(get_db), me: User = Depends(require_editor)):
-    """Delete a saved timetable."""
-    logger.info(f"🗑️ Deleting saved timetable #{id}")
-    try:
-        row = db.query(SavedTimetable).filter(SavedTimetable.id == id, SavedTimetable.workspace_id == me.workspace_id).first()
-        if not row:
-            logger.warning(f"⚠️ Saved timetable #{id} not found for deletion")
-            raise HTTPException(status_code=404, detail="Not found")
-        if not in_scope(me, row.department_id, row.cluster, row.workspace_id):
-            raise HTTPException(status_code=403, detail="Outside your department/cluster")
-        
-        timetable_label = row.label  # Store for logging
-        db.delete(row)
-        db.commit()
-        
-        logger.info(f"✅ Saved timetable #{id} deleted (label: '{timetable_label}')")
-        
-        # ⭐ LOG TO AUDIT TRAIL (IMPORTANT ACTION)
-        AuditService.log_action(
-            db=db,
-            action="DELETE_TIMETABLE",
-            entity_type="TIMETABLE",
-            entity_id=id,
-            description=f"Timetable deleted (label: '{timetable_label}')",
-            workspace_id=me.workspace_id,
-            performed_by_user_id=me.id,
-        )
-        
-        return {"message": "Deleted"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"❌ Failed to delete saved timetable #{id}: {str(e)}")
-        raise
-
-
-def _serialize(row: "SavedTimetable") -> dict:
-    """Convert a SavedTimetable ORM row to a JSON-safe dict."""
-    def _parse(val):
-        if val is None:
-            return None
-        if isinstance(val, (list, dict)):
-            return val
-        try:
-            return json.loads(val)
-        except Exception:
-            return val
-
-    return {
-        "id":             row.id,
-        "label":          row.label,
-        "section_id":     row.section_id,
-        "room_id":        row.room_id,
-        "total_students": row.total_students,
-        "wef":            row.wef,
-        "created_at":     str(row.created_at) if hasattr(row, "created_at") and row.created_at else None,
-        "timetable_data": _parse(row.timetable_data),
-        "subject_config": _parse(row.subject_config),
-        "lab_config":     _parse(row.lab_config),
-        "pinned_slots":   _parse(row.pinned_slots),
-    }

@@ -221,23 +221,27 @@ def bulk_create_rooms(data: List[RoomCreate], db: Session = Depends(get_db), _a:
     seen = set()
     for i, item in enumerate(data):
         try:
-            if not item.room_name.strip() or item.capacity < 1:
-                raise ValueError("Room name and positive capacity are required")
-            department_id, cluster = _scope_for_write(db, item.department_id, item.cluster, _a)
-            identity = (department_id, item.room_name.strip().casefold())
-            if identity in seen or _duplicate_room(db, item.room_name, _a.workspace_id, department_id):
-                raise ValueError("A room with this name already exists in this department")
-            room = Room(
-                workspace_id = _a.workspace_id,
-                room_name = item.room_name,
-                room_type = item.room_type,
-                capacity  = item.capacity,
-                department_id = department_id,
-                cluster = cluster,
-            )
-            db.add(room)
-            created.append(room)
-            seen.add(identity)
+            with db.begin_nested():
+                if not item.room_name.strip() or item.capacity < 1:
+                    raise ValueError("Room name and positive capacity are required")
+                department_id, cluster = _scope_for_write(db, item.department_id, item.cluster, _a)
+                identity = (department_id, item.room_name.strip().casefold())
+                if identity in seen or _duplicate_room(db, item.room_name, _a.workspace_id, department_id):
+                    raise ValueError("A room with this name already exists in this department")
+                room = Room(
+                    workspace_id = _a.workspace_id,
+                    room_name = item.room_name.strip(),
+                    room_type = item.room_type,
+                    capacity  = item.capacity,
+                    department_id = department_id,
+                    cluster = cluster,
+                )
+                db.add(room)
+                db.flush()
+                created.append(room)
+                seen.add(identity)
+        except HTTPException as exc:
+            errors.append(f"Row {i+1}: {exc.detail}")
         except Exception as e:
             errors.append(f"Row {i+1}: {str(e)}")
 

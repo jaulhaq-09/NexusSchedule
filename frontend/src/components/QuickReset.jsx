@@ -66,6 +66,7 @@ const ENDPOINTS = {
   subjects: "/subjects",
   rooms: "/rooms",
   sections: "/sections",
+  labs: "/labs",
 };
 
 const LABELS = {
@@ -73,6 +74,7 @@ const LABELS = {
   subjects: "Subjects",
   rooms: "Rooms",
   sections: "Sections",
+  labs: "Labs",
 };
 
 export default function QuickReset({ target, onComplete, onClose }) {
@@ -110,37 +112,41 @@ const handleReset = async () => {
 
     const response = await API.get(ENDPOINTS[target]);
     const existing = response.data || [];
-    console.log("📋 Existing records:", existing.length);
-    
-    setProgress({ deleted: 0, imported: 0, total: existing.length });
-    
-    // Delete existing
-    for (let i = 0; i < existing.length; i++) {
-      const record = existing[i];
-      console.log(`🗑️ Deleting record ${record.id}...`);
-      await API.delete(`${ENDPOINTS[target]}/${record.id}`);
-      setProgress(p => ({ ...p, deleted: p.deleted + 1 }));
-      console.log(`✅ Deleted ${record.id}`);
+    const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+    const role = me.role || localStorage.getItem("userRole");
+    const owned = role === "admin" ? existing : existing.filter(rec =>
+      rec.department_id != null &&
+      String(rec.department_id) === String(me.department_id) &&
+      (me.cluster == null || (rec.cluster != null && Number(rec.cluster) === Number(me.cluster)))
+    );
+
+    setProgress({ deleted: 0, imported: 0, total: owned.length });
+    const blocked = [];
+
+    for (let i = 0; i < owned.length; i++) {
+      const record = owned[i];
+      try {
+        await API.delete(`${ENDPOINTS[target]}/${record.id}`);
+        setProgress(p => ({ ...p, deleted: p.deleted + 1 }));
+      } catch (itemErr) {
+        const status = itemErr.response?.status;
+        if (status === 403 || status === 409) {
+          blocked.push(itemErr.response?.data?.detail || `Record #${record.id} is protected or referenced`);
+          continue;
+        }
+        throw itemErr;
+      }
     }
-      // Step 3: Import sample data
-      //setStage("importing");
-      //const sampleRecords = SAMPLE_DATA[target];
-      
-      //for (let i = 0; i < sampleRecords.length; i++) {
-        //const record = sampleRecords[i];
-        //try {
-          //await API.post(ENDPOINTS[target], record);
-          //setProgress(p => ({ ...p, imported: p.imported + 1 }));
-        //} catch (err) {
-          //console.error(`Failed to import ${target} record:`, err);
-        //}
-     //}
-      
-      // Done!
-      setStage("done");
-      setTimeout(() => {
-        if (onComplete) onComplete();
-      }, 1500);
+    if (blocked.length > 0) {
+      setError(`Some records could not be deleted: ${blocked[0]}${blocked.length > 1 ? ` (+${blocked.length - 1} more)` : ""}`);
+      setStage("error");
+      return;
+    }
+
+    setStage("done");
+    setTimeout(() => {
+      if (onComplete) onComplete();
+    }, 1500);
       
     } catch (err) {
       setError(err.response?.data?.detail || err.message || "Reset failed");
@@ -200,7 +206,6 @@ const handleReset = async () => {
               <button
                 onClick={() => {
                   if (onClose) onClose();
-                  else if (onComplete) onComplete();
                   setStage("idle");
                 }}
                 style={{
@@ -318,7 +323,6 @@ const handleReset = async () => {
             <button
               onClick={() => {
                 if (onClose) onClose();
-                else if (onComplete) onComplete();
                 setStage("idle");
               }}
               style={{

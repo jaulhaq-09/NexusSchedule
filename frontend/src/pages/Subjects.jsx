@@ -4,7 +4,7 @@ import OCRTableUpload from "../components/OCRTableUpload";
 import AICoordinatorModal from "../components/AICoordinatorModal";
 import { aiSuggestCoordinatorsBulk, aiIdentifyCoreSubjects, toggleSubjectCore } from "../services/api";
 import QuickReset from "../components/QuickReset";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 // ✅ ADD THIS HOOK (Auto scroll to top)
 const useScrollToTop = () => {
   const { pathname } = useLocation();
@@ -19,6 +19,8 @@ const COLORS = ["#7C3AED", "#0EA5E9", "#10B981", "#F59E0B", "#EF4444", "#EC4899"
 export default function Subjects() {
 
   useScrollToTop();  // ✅ ADD THIS LINE
+  const navigate = useNavigate();
+  const [clusterVersion, setClusterVersion] = useState(0);
 
   const [subjects, setSubjects] = useState([]);
   const [name, setName] = useState("");
@@ -173,6 +175,7 @@ export default function Subjects() {
       showToast("✓ Updated");
     } catch (err) {
       showToast(err.response?.data?.detail || "Update failed", "error");
+      setClusterVersion(v => v + 1);
       load(); // revert on error
     }
   };
@@ -473,6 +476,7 @@ export default function Subjects() {
               <div className="es2">No subjects match "{search}"</div>
             </div>
           ) : (
+            <div style={{ overflowX: "auto" }}>
             <table>
               <thead>
                 <tr><th>#</th><th>Name</th><th>Code</th><th>Dept</th><th>Cluster</th><th>Hrs/Wk</th><th>Units</th><th>Type</th><th>Course Coordinator</th><th>Actions</th></tr>
@@ -547,7 +551,7 @@ export default function Subjects() {
                           disabled={!isAdmin}
                           placeholder="All"
                           defaultValue={s.cluster ?? ""}
-                          key={`sub-cl-${s.id}-${s.cluster}`}
+                          key={`sub-cl-${s.id}-${s.cluster}-${clusterVersion}`}
                           onBlur={e => {
                             const nextVal = e.target.value.trim();
                             const curVal = s.cluster != null ? String(s.cluster) : "";
@@ -648,6 +652,7 @@ export default function Subjects() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
 
@@ -659,7 +664,7 @@ export default function Subjects() {
           gap: '20px'
         }}>
           <button
-            onClick={() => window.location.href = '/faculty'}
+            onClick={() => navigate('/faculty')}
             title="Previous: Faculty"
             style={{
               width: '38px',
@@ -681,7 +686,7 @@ export default function Subjects() {
             ←
           </button>
           <button
-            onClick={() => window.location.href = '/labs'}
+            onClick={() => navigate('/labs')}
             title="Next: Labs"
             style={{
               width: '38px',
@@ -753,6 +758,7 @@ export default function Subjects() {
       {showReset && (
         <QuickReset
           target="subjects"
+          onClose={() => setShowReset(false)}
           onComplete={() => {
             setShowReset(false);
             load();

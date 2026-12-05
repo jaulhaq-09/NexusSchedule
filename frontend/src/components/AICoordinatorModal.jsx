@@ -2,22 +2,19 @@ import { useEffect, useState } from "react";
 import { aiSuggestCoordinator, aiAssignCoordinator } from "../services/api";
 
 export default function AICoordinatorModal({ subject, onClose, onAssigned }) {
-  const [loading, setLoading] = useState(true);
-  const [suggestions, setSuggestions] = useState([]);
+  const [loading, setLoading] = useState(() => !subject?._preloaded);
+  const [suggestions, setSuggestions] = useState(() => subject?._preloaded || []);
   const [error, setError] = useState(null);
   const [assigning, setAssigning] = useState(null);
 
   useEffect(() => {
-    if (!subject) return;
-    if (subject._preloaded) {
-      setSuggestions(subject._preloaded);
-      setLoading(false);
-      return;
-    }
+    if (!subject || subject._preloaded) return;
+    let active = true;
     aiSuggestCoordinator(subject.id)
-      .then((res) => setSuggestions(res.data.suggestions || []))
-      .catch((err) => setError(err.response?.data?.detail || "AI suggestion failed"))
-      .finally(() => setLoading(false));
+      .then((res) => { if (active) setSuggestions(res.data.suggestions || []); })
+      .catch((err) => { if (active) setError(err.response?.data?.detail || "AI suggestion failed"); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [subject]);
 
   const assign = async (suggestion) => {

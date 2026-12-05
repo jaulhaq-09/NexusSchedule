@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models.user import User
@@ -19,14 +18,15 @@ class ProfileIn(BaseModel):
     remove_photo: bool = False
 
 
-def _read(db: Session, user_id: int):
-    row = db.execute(text("SELECT phone, photo FROM users WHERE id = :i"), {"i": user_id}).first()
-    return {"phone": row[0] if row else None, "photo": row[1] if row else None}
-
-
 @router.get("/profile")
-def get_my_profile(db: Session = Depends(get_db), me: User = Depends(get_current_user)):
-    return {"name": me.name, "email": me.email, "role": me.role, **_read(db, me.id)}
+def get_my_profile(me: User = Depends(get_current_user)):
+    return {
+        "name": me.name,
+        "email": me.email,
+        "role": me.role,
+        "phone": me.phone,
+        "photo": me.photo,
+    }
 
 
 @router.put("/profile")
@@ -40,12 +40,13 @@ def update_my_profile(data: ProfileIn, db: Session = Depends(get_db), me: User =
         phone = data.phone.strip()
         if phone and (len(phone) > 20 or not all(c.isdigit() or c in "+- ()" for c in phone)):
             raise HTTPException(400, "Enter a valid phone number")
-        db.execute(text("UPDATE users SET phone = :p WHERE id = :i"), {"p": phone or None, "i": me.id})
+        me.phone = phone or None
     if data.remove_photo:
-        db.execute(text("UPDATE users SET photo = NULL WHERE id = :i"), {"i": me.id})
+        me.photo = None
     elif data.photo:
         if not data.photo.startswith("data:image/") or len(data.photo) > MAX_PHOTO_CHARS:
             raise HTTPException(400, "Photo must be an image under 300 KB")
-        db.execute(text("UPDATE users SET photo = :p WHERE id = :i"), {"p": data.photo, "i": me.id})
+        me.photo = data.photo
     db.commit()
-    return {"name": me.name, **_read(db, me.id)}
+    db.refresh(me)
+    return {"name": me.name, "phone": me.phone, "photo": me.photo}

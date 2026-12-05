@@ -84,6 +84,9 @@ def update_department(dept_id: int, data: DepartmentIn, db: Session = Depends(ge
     if not d:
         raise HTTPException(404, "Department not found")
     code = data.code.strip().upper()
+    name = data.name.strip()
+    if not name or not code:
+        raise HTTPException(400, "Name and code are required")
     lock_workspace_resource(db, 741926, _a.workspace_id)
     clash = db.query(Department).filter(
         Department.workspace_id == _a.workspace_id,
@@ -91,7 +94,7 @@ def update_department(dept_id: int, data: DepartmentIn, db: Session = Depends(ge
     ).first()
     if clash:
         raise HTTPException(409, f"Department code '{code}' already exists")
-    d.name = data.name.strip()
+    d.name = name
     d.code = code
     d.short_name = (data.short_name or "").strip() or None
     d.hod_name = (data.hod_name or "").strip() or None

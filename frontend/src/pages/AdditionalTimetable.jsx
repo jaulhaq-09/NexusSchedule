@@ -8,7 +8,7 @@ import FacultyAdditionalView from '../components/FacultyAdditionalView';
 import SavedAdditionalClassesList from '../components/SavedAdditionalClassesList';
 import { IconList, IconCheck, IconLayers, IconCalendar, IconUser, IconInbox } from '../components/icons';
 import jsPDF from 'jspdf';  // ← ADD THIS LINE
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 // ✅ ADD THIS HOOK (Auto scroll to top)
 const useScrollToTop = () => {
@@ -21,6 +21,7 @@ const useScrollToTop = () => {
 export default function AdditionalTimetable() {
   
   useScrollToTop();  // ✅ ADD THIS LINE
+  const navigate = useNavigate();
   const [sections, setSections] = useState([]);
   const [faculty, setFaculty] = useState([]);
   const [rooms, setRooms] = useState([]);
@@ -292,18 +293,45 @@ export default function AdditionalTimetable() {
     setAvailability({});
     setShowGrid(false);
   }, [selectedSections, selectedFaculty, selectedRoom, duration]);
+  useEffect(() => {
+    setSelectedFaculty("");
+    setSelectedSubject("");
+  }, [selectedSections]);
+
+  const scopedAdditionalClasses = useMemo(() => {
+    let list = additionalClasses;
+    if (isAdmin && adminDepartmentFilter) {
+      list = list.filter(ac => String(ac.department_id ?? "") === String(adminDepartmentFilter));
+    }
+    if (isAdmin && adminClusterFilter) {
+      list = list.filter(ac => String(ac.cluster ?? 1) === String(adminClusterFilter));
+    }
+    return list;
+  }, [additionalClasses, isAdmin, adminDepartmentFilter, adminClusterFilter]);
+
+  const scopedFacultyList = useMemo(() => {
+    let list = faculty;
+    if (isAdmin && adminDepartmentFilter) {
+      list = list.filter(f => f.department_id == null || String(f.department_id) === String(adminDepartmentFilter));
+    }
+    if (isAdmin && adminClusterFilter) {
+      list = list.filter(f => f.cluster == null || String(f.cluster) === String(adminClusterFilter));
+    }
+    return list;
+  }, [faculty, isAdmin, adminDepartmentFilter, adminClusterFilter]);
+
   // Filter additional classes by section
   const filteredAdditionalClasses = useMemo(() => {
-    if (!filterSection) return additionalClasses;
-    return additionalClasses.filter(ac => 
+    if (!filterSection) return scopedAdditionalClasses;
+    return scopedAdditionalClasses.filter(ac =>
       ac.section_ids && ac.section_ids.includes(parseInt(filterSection))
     );
-  }, [additionalClasses, filterSection]);
+  }, [scopedAdditionalClasses, filterSection]);
    // Calculate faculty workload from additional classes
   const facultyWorkload = useMemo(() => {
     const workload = {};
     
-    additionalClasses.forEach(ac => {
+    scopedAdditionalClasses.forEach(ac => {
       if (ac.faculty_id && ac.status === 'scheduled') {
         if (!workload[ac.faculty_id]) {
           workload[ac.faculty_id] = {
@@ -331,15 +359,15 @@ export default function AdditionalTimetable() {
       subjects: Array.from(w.subjects),
       sections: Array.from(w.sections)
     }));
-  }, [additionalClasses]);
+  }, [scopedAdditionalClasses]);
 
   // Get additional classes for selected faculty
   const facultyAdditionalClasses = useMemo(() => {
     if (!selectedFacultyView) return [];
-    return additionalClasses.filter(ac => 
+    return scopedAdditionalClasses.filter(ac =>
       String(ac.faculty_id) === String(selectedFacultyView) && ac.status === 'scheduled'
     );
-  }, [additionalClasses, selectedFacultyView]);
+  }, [scopedAdditionalClasses, selectedFacultyView]);
 
   // Get subjects and faculty from selected sections' timetables
   // ✅ FIXED: same pattern as sectionsWithTimetables — build the option
@@ -881,7 +909,7 @@ export default function AdditionalTimetable() {
     // Export faculty additional timetable PDF
     const exportFacultyAdditionalPDF = async (facultyId) => {
       const facultyInfo = faculty.find(f => String(f.id) === String(facultyId));
-      const classes = additionalClasses.filter(ac => String(ac.faculty_id) === String(facultyId) && ac.status === 'scheduled');
+      const classes = scopedAdditionalClasses.filter(ac => String(ac.faculty_id) === String(facultyId) && ac.status === 'scheduled');
       
       if (!facultyInfo || classes.length === 0) return;
       
@@ -924,61 +952,65 @@ export default function AdditionalTimetable() {
         
         // Table headers
         const headers = ['Subject', 'Sections', 'Day', 'Time', 'Room', 'Reason', 'Status'];
-        const columnWidths = [45, 35, 25, 30, 25, 30, 30];
+        const columnWidths = [52, 55, 25, 32, 32, 36, 30];
         const startX = margin;
-        
-        pdf.setFillColor(0, 0, 0);
-        pdf.rect(startX, yPosition, pageWidth - (2 * margin), 10, 'F');
-        
-        pdf.setTextColor(255, 255, 255);
-        pdf.setFontSize(9);
-        pdf.setFont(undefined, 'bold');
-        
-        let xPosition = startX + 2;
-        headers.forEach((header, i) => {
-          pdf.text(header, xPosition, yPosition + 7);
-          xPosition += columnWidths[i];
-        });
-        
-        yPosition += 10;
-        pdf.setTextColor(0, 0, 0);
-        pdf.setFont(undefined, 'normal');
-        
+
+        const drawHeader = () => {
+          pdf.setFillColor(0, 0, 0);
+          pdf.rect(startX, yPosition, pageWidth - (2 * margin), 10, 'F');
+          pdf.setTextColor(255, 255, 255);
+          pdf.setFontSize(9);
+          pdf.setFont(undefined, 'bold');
+          let xPos = startX + 2;
+          headers.forEach((header, i) => {
+            pdf.text(header, xPos, yPosition + 7);
+            xPos += columnWidths[i];
+          });
+          yPosition += 10;
+          pdf.setTextColor(0, 0, 0);
+          pdf.setFont(undefined, 'normal');
+        };
+
+        drawHeader();
+
         // Table rows
         classes.forEach((ac, index) => {
-          if (yPosition > 180) {
-            pdf.addPage();
-            yPosition = 20;
-          }
-          
-          if (index % 2 === 0) {
-            pdf.setFillColor(248, 248, 248);
-            pdf.rect(startX, yPosition, pageWidth - (2 * margin), 10, 'F');
-          }
-          
-          xPosition = startX + 2;
-          
           const sectionNames = ac.section_ids?.map(sid => {
             const sec = sections.find(s => String(s.id) === String(sid));
             return sec ? `C${sec.cluster}·S${sec.semester}·${sec.section_name}` : `Sec${sid}`;
           }).join(', ') || '-';
-          
+
           const rowData = [
             ac.subject_name || '-',
-            sectionNames.substring(0, 15),
+            sectionNames,
             ac.day || '-',
             ac.time || '-',
             ac.room_name || '-',
             ac.reason || '-',
             ac.status || 'scheduled'
           ];
-          
-          rowData.forEach((data, i) => {
-            pdf.text(String(data).substring(0, 20), xPosition, yPosition + 7);
+          const wrapped = rowData.map((data, i) => pdf.splitTextToSize(String(data), columnWidths[i] - 3));
+          const maxLines = Math.max(...wrapped.map(lines => lines.length), 1);
+          const rowHeight = Math.max(10, maxLines * 4.5 + 4);
+
+          if (yPosition + rowHeight > 190) {
+            pdf.addPage();
+            yPosition = 20;
+            drawHeader();
+          }
+
+          if (index % 2 === 0) {
+            pdf.setFillColor(248, 248, 248);
+            pdf.rect(startX, yPosition, pageWidth - (2 * margin), rowHeight, 'F');
+          }
+
+          let xPosition = startX + 2;
+          wrapped.forEach((lines, i) => {
+            pdf.text(lines, xPosition, yPosition + 6);
             xPosition += columnWidths[i];
           });
-          
-          yPosition += 10;
+
+          yPosition += rowHeight;
         });
         
         pdf.save(`Additional_TT_${facultyInfo.name.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.pdf`);
@@ -992,13 +1024,14 @@ export default function AdditionalTimetable() {
       }
     };
   const exportAdditionalClassesPDF = async () => {
-    if (additionalClasses.length === 0) return;
+    const exportList = filteredAdditionalClasses;
+    if (exportList.length === 0) return;
     
     setExporting(true);
     showToast("Generating PDF...", "success");
     
     try {
-      const pdf = new jsPDF('landscape', 'mm', 'a4');  // ← CHANGED THIS LINE
+      const pdf = new jsPDF('landscape', 'mm', 'a4');
       
       const pageWidth = 297;
       const margin = 15;
@@ -1021,63 +1054,72 @@ export default function AdditionalTimetable() {
       
       // Table headers
       const headers = ['Subject', 'Faculty', 'Sections', 'Day', 'Time', 'Room', 'Reason', 'Status'];
-      const columnWidths = [40, 35, 30, 25, 30, 25, 25, 25];
+      const columnWidths = [44, 38, 42, 24, 30, 30, 32, 27];
       const startX = margin;
-      
-      pdf.setFillColor(0, 0, 0);
-      pdf.rect(startX, yPosition, pageWidth - (2 * margin), 10, 'F');
-      
-      pdf.setTextColor(255, 255, 255);
-      pdf.setFontSize(9);
-      pdf.setFont(undefined, 'bold');
-      
-      let xPosition = startX + 2;
-      headers.forEach((header, i) => {
-        pdf.text(header, xPosition, yPosition + 7);
-        xPosition += columnWidths[i];
-      });
-      
-      yPosition += 10;
-      pdf.setTextColor(0, 0, 0);
-      pdf.setFont(undefined, 'normal');
-      
+
+      const drawHeader = () => {
+        pdf.setFillColor(0, 0, 0);
+        pdf.rect(startX, yPosition, pageWidth - (2 * margin), 10, 'F');
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFontSize(9);
+        pdf.setFont(undefined, 'bold');
+        let xPos = startX + 2;
+        headers.forEach((header, i) => {
+          pdf.text(header, xPos, yPosition + 7);
+          xPos += columnWidths[i];
+        });
+        yPosition += 10;
+        pdf.setTextColor(0, 0, 0);
+        pdf.setFont(undefined, 'normal');
+      };
+
+      drawHeader();
+
       // Table rows
-      additionalClasses.forEach((ac, index) => {
-        if (yPosition > 180) {
-          pdf.addPage();
-          yPosition = 20;
-        }
-        
-        // Alternate row colors
-        if (index % 2 === 0) {
-          pdf.setFillColor(248, 248, 248);
-          pdf.rect(startX, yPosition, pageWidth - (2 * margin), 10, 'F');
-        }
-        
-        xPosition = startX + 2;
+      exportList.forEach((ac, index) => {
+        const secNames = (ac.section_ids || []).map(sid => sections.find(s => String(s.id) === String(sid))?.section_name || `Sec${sid}`).join(', ');
         const rowData = [
           ac.subject_name || '-',
           ac.faculty_name || '-',
-          `${ac.section_ids?.length || 0} sections`,
+          secNames || `${ac.section_ids?.length || 0} sections`,
           ac.day || '-',
           ac.time || '-',
           ac.room_name || '-',
           ac.reason || '-',
           ac.status || 'scheduled'
         ];
-        
-        rowData.forEach((data, i) => {
-          pdf.text(String(data).substring(0, 20), xPosition, yPosition + 7);
+        const wrapped = rowData.map((data, i) => pdf.splitTextToSize(String(data), columnWidths[i] - 3));
+        const maxLines = Math.max(...wrapped.map(lines => lines.length), 1);
+        const rowHeight = Math.max(10, maxLines * 4.5 + 4);
+
+        if (yPosition + rowHeight > 185) {
+          pdf.addPage();
+          yPosition = 20;
+          drawHeader();
+        }
+
+        if (index % 2 === 0) {
+          pdf.setFillColor(248, 248, 248);
+          pdf.rect(startX, yPosition, pageWidth - (2 * margin), rowHeight, 'F');
+        }
+
+        let xPosition = startX + 2;
+        wrapped.forEach((lines, i) => {
+          pdf.text(lines, xPosition, yPosition + 6);
           xPosition += columnWidths[i];
         });
-        
-        yPosition += 10;
+
+        yPosition += rowHeight;
       });
-      
+
       // Footer
+      if (yPosition + 15 > 195) {
+        pdf.addPage();
+        yPosition = 20;
+      }
       yPosition += 10;
       pdf.setFontSize(8);
-      pdf.text(`Total Additional Classes: ${additionalClasses.length}`, margin, yPosition);
+      pdf.text(`Total Additional Classes: ${exportList.length}`, margin, yPosition);
       
       // Save
       pdf.save(`Additional_Classes_${new Date().toISOString().split('T')[0]}.pdf`);
@@ -1117,9 +1159,9 @@ export default function AdditionalTimetable() {
       </div>
 
       {/* Stats Cards */}
-      <div style={{ display:"grid", gridTemplateColumns:"repeat(4, 1fr)", gap:"12px", marginBottom:"24px" }}>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(170px, 1fr))", gap:"12px", marginBottom:"24px" }}>
         {[
-          { label:"Total Classes", value:additionalClasses.length, Icon: IconList },
+          { label:"Total Classes", value:scopedAdditionalClasses.length, Icon: IconList },
           { label:"Selected Slots", value:selectedSlots.length, Icon: IconCheck },
           { label:"Sections Selected", value:selectedSections.length, Icon: IconLayers },
           { label:"Saved Timetables", value:savedTimetables.length, Icon: IconCalendar }
@@ -1150,7 +1192,7 @@ export default function AdditionalTimetable() {
           <span style={{ fontSize: "12px", fontWeight: "700", color: "#94A3B8" }}>Scope Filter</span>
           <select
             value={adminDepartmentFilter}
-            onChange={e => { setAdminDepartmentFilter(e.target.value); setSelectedSections([]); }}
+            onChange={e => { setAdminDepartmentFilter(e.target.value); setAdminClusterFilter(""); setSelectedSections([]); setFilterSection(""); }}
             style={{ padding: "7px 12px", borderRadius: "8px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", fontSize: "12px", fontFamily: "'Sora',sans-serif" }}
           >
             <option value="">All Departments</option>
@@ -1240,7 +1282,7 @@ export default function AdditionalTimetable() {
       {/* Faculty View */}
       {viewMode === 'faculty' && (
         <FacultyAdditionalView
-          faculty={faculty}
+          faculty={scopedFacultyList}
           facultyWorkload={facultyWorkload}
           savedFacultyTimetables={savedFacultyTimetables}
           selectedFacultyView={selectedFacultyView}
@@ -1255,9 +1297,9 @@ export default function AdditionalTimetable() {
       )}
       
       <SavedAdditionalClassesList
-        additionalClasses={additionalClasses}
+        additionalClasses={scopedAdditionalClasses}
         filteredAdditionalClasses={filteredAdditionalClasses}
-        sectionsWithTimetables={sectionsWithTimetables}
+        sectionsWithTimetables={selectableSections}
         filterSection={filterSection}
         setFilterSection={setFilterSection}
         exportAdditionalClassesPDF={exportAdditionalClassesPDF}
@@ -1273,7 +1315,7 @@ export default function AdditionalTimetable() {
         gap: '20px'
       }}>
         <button
-          onClick={() => window.location.href = '/timetable'}
+          onClick={() => navigate('/timetable')}
           title="Previous: Timetable"
           style={{
             width: '38px',
@@ -1295,7 +1337,7 @@ export default function AdditionalTimetable() {
           ←
         </button>
         <button
-          onClick={() => window.location.href = '/faculty-timetable'}
+          onClick={() => navigate('/faculty-timetable')}
           title="Next: Faculty Timetable"
           style={{
             width: '38px',

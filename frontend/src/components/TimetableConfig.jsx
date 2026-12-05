@@ -138,6 +138,7 @@ export default function TimetableConfig({
   pairCopies, setPairCopies,
   refreshLabs,
   refreshFaculty,
+  toast$,
 }) {
   // ✅ paired_lab_name is stored as a comma-separated list of partner lab
   // names (e.g. "C++,DBMS"), so a lab can be paired with several other
@@ -181,25 +182,31 @@ export default function TimetableConfig({
     updateLab(labB.id, "pairedLabName", newBStr);
 
     try {
-      await API.put(`/labs/${labA.id}`, {
-        lab_name: labA.name, lab_code: labA.code || null,
-        batch: labA.batch || "A", hours_per_week: labA.hoursPerWeek || labA.hours_per_week || 2,
-        room_id: labA.roomId ?? labA.room_id ?? null,
-        department_id: labA.department_id ?? null,
-        paired_lab_name: newAStr,
-      });
-      await API.put(`/labs/${labB.id}`, {
-        lab_name: labB.name, lab_code: labB.code || null,
-        batch: labB.batch || "B", hours_per_week: labB.hoursPerWeek || labB.hours_per_week || 2,
-        room_id: labB.roomId ?? labB.room_id ?? null,
-        department_id: labB.department_id ?? null,
-        paired_lab_name: newBStr,
-      });
+      const isRealLab = (l) => l && !String(l.id).startsWith("fac_lab_");
+      if (isRealLab(labA)) {
+        await API.put(`/labs/${labA.id}`, {
+          lab_name: labA.name, lab_code: labA.code || null,
+          batch: labA.batch || "A", hours_per_week: labA.hoursPerWeek || labA.hours_per_week || 2,
+          room_id: labA.roomId ?? labA.room_id ?? null,
+          department_id: labA.department_id ?? null,
+          paired_lab_name: newAStr,
+        });
+      }
+      if (isRealLab(labB)) {
+        await API.put(`/labs/${labB.id}`, {
+          lab_name: labB.name, lab_code: labB.code || null,
+          batch: labB.batch || "B", hours_per_week: labB.hoursPerWeek || labB.hours_per_week || 2,
+          room_id: labB.roomId ?? labB.room_id ?? null,
+          department_id: labB.department_id ?? null,
+          paired_lab_name: newBStr,
+        });
+      }
       setSelectedPairs(prev => new Set(prev).add([labA.name, labB.name].sort().join("|")));
       setBatch1LabSel("");
       setBatch2LabSel("");
     } catch (err) {
       console.error("Failed to save pairing:", err);
+      if (toast$) toast$("Failed to save lab pairing", "error");
     }
   };
 
@@ -221,14 +228,17 @@ export default function TimetableConfig({
     }
 
     try {
-      await API.put(`/labs/${labA.id}`, {
-        lab_name: labA.name, lab_code: labA.code || null,
-        batch: labA.batch || null, hours_per_week: labA.hoursPerWeek || labA.hours_per_week || 2,
-        room_id: labA.roomId ?? labA.room_id ?? null,
-        department_id: labA.department_id ?? null,
-        paired_lab_name: newAStr,
-      });
-      if (labB) {
+      const isRealLab = (l) => l && !String(l.id).startsWith("fac_lab_");
+      if (isRealLab(labA)) {
+        await API.put(`/labs/${labA.id}`, {
+          lab_name: labA.name, lab_code: labA.code || null,
+          batch: labA.batch || null, hours_per_week: labA.hoursPerWeek || labA.hours_per_week || 2,
+          room_id: labA.roomId ?? labA.room_id ?? null,
+          department_id: labA.department_id ?? null,
+          paired_lab_name: newAStr,
+        });
+      }
+      if (labB && isRealLab(labB)) {
         await API.put(`/labs/${labB.id}`, {
           lab_name: labB.name, lab_code: labB.code || null,
           batch: labB.batch || null, hours_per_week: labB.hoursPerWeek || labB.hours_per_week || 2,
@@ -239,6 +249,7 @@ export default function TimetableConfig({
       }
     } catch (err) {
       console.error("Failed to unpair:", err);
+      if (toast$) toast$("Failed to unpair labs", "error");
     }
   };
 
@@ -263,16 +274,24 @@ export default function TimetableConfig({
   // other lab fields, then re-pulls /labs/ so roomName (resolved
   // server-side) comes back correct — no local name-guessing needed.
   const updateLabRoom = async (lab, roomId) => {
+    const parsedRoomId = roomId ? parseInt(roomId, 10) : null;
+    if (String(lab.id).startsWith("fac_lab_")) {
+      updateLab(lab.id, "roomId", parsedRoomId);
+      const rObj = (rooms || []).find(r => String(r.id) === String(parsedRoomId));
+      updateLab(lab.id, "roomName", rObj?.room_name || null);
+      return;
+    }
     try {
       await API.put(`/labs/${lab.id}`, {
         lab_name: lab.name, lab_code: lab.code || null,
         batch: lab.batch || null, hours_per_week: lab.hoursPerWeek || lab.hours_per_week || 2,
         paired_lab_name: lab.pairedLabName || null,
-        room_id: roomId ? parseInt(roomId) : null,
+        room_id: parsedRoomId,
       });
       if (refreshLabs) await refreshLabs();
     } catch (err) {
       console.error("Failed to update lab room:", err);
+      if (toast$) toast$("Failed to update lab room", "error");
     }
   };
 
@@ -337,7 +356,18 @@ export default function TimetableConfig({
               ].map(opt => (
                 <button
                   key={opt.key}
-                  onClick={() => setSemesterType(opt.key)}
+                  onClick={() => {
+                    setSemesterType(opt.key);
+                    const wantOdd = opt.key === "odd";
+                    if ((selSemester % 2 === 1) !== wantOdd) {
+                      const deptSecs = sections.filter(s =>
+                        (!currentDepartmentId || String(s.department_id) === String(currentDepartmentId)) &&
+                        (s.cluster ?? 1) === selCluster &&
+                        (s.semester % 2 === 1) === wantOdd
+                      );
+                      setSelSemester(deptSecs[0]?.semester ?? (wantOdd ? 1 : 2));
+                    }
+                  }}
                   style={{
                     padding: "5px 12px", borderRadius: "6px", fontSize: "10.5px", fontWeight: "700",
                     background: semesterType === opt.key ? "rgba(234,179,8,0.15)" : "rgba(255,255,255,0.03)",
@@ -363,7 +393,9 @@ export default function TimetableConfig({
           <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "12px", padding: "14px 16px" }}>
             <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px", fontFamily: "'Sora',sans-serif" }}>📅 Semester</div>
             <select style={selectSt} value={selSemester} onChange={e => setSelSemester(Number(e.target.value))}>
-              {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>Semester {n}</option>)}
+              {[1, 2, 3, 4, 5, 6, 7, 8]
+                .filter(n => semesterType === "all" || (semesterType === "odd" ? n % 2 === 1 : n % 2 === 0))
+                .map(n => <option key={n} value={n}>Semester {n}</option>)}
             </select>
             <div style={{ marginTop: "6px", fontSize: "10px", color: "#475569", fontFamily: "'JetBrains Mono',monospace" }}>{filteredSections.length} section{filteredSections.length !== 1 ? "s" : ""} in C{selCluster}-Sem{selSemester}</div>
           </div>
@@ -576,21 +608,22 @@ export default function TimetableConfig({
                   })()}
                 </div>
               </div>
-              {selfPairs.size > 0 && (
-                <div style={{ marginTop: "14px" }}>
-                  <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px" }}>Self-Paired (Batch Split)</div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    {[...selfPairs].map(key => (
-                      <div key={key} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "8px 12px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "8px" }}>
-                        <span style={{ fontSize: "12px", fontFamily: "'JetBrains Mono',monospace", color: "#EAB308", fontWeight: "700" }}>{key}</span>
-                        <span style={{ fontSize: "9px", color: "#475569", marginLeft: "12px", marginRight: "4px" }}>Copies:</span>
-                        <CopiesControl pairKey={key} />
-                        <button onClick={() => { setSelfPairs(prev => { const n = new Set(prev); n.delete(key); return n; }); setSelectedPairs(prev => { const n = new Set(prev); n.delete(key); return n; }); setPairCopies(prev => { const n = { ...prev }; delete n[key]; return n; }); }} style={{ marginLeft: "auto", padding: "3px 10px", fontSize: "10px", fontWeight: "600", background: "rgba(220,38,38,0.1)", border: "1px solid rgba(220,38,38,0.25)", color: "#F87171", borderRadius: "5px", cursor: "pointer" }}>Remove</button>
-                      </div>
-                    ))}
+            </div>
+          )}
+
+          {selfPairs.size > 0 && (
+            <div style={{ marginTop: "14px" }}>
+              <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px" }}>Self-Paired (Batch Split)</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                {[...selfPairs].map(key => (
+                  <div key={key} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "8px 12px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "8px" }}>
+                    <span style={{ fontSize: "12px", fontFamily: "'JetBrains Mono',monospace", color: "#EAB308", fontWeight: "700" }}>{key}</span>
+                    <span style={{ fontSize: "9px", color: "#475569", marginLeft: "12px", marginRight: "4px" }}>Copies:</span>
+                    <CopiesControl pairKey={key} />
+                    <button onClick={() => { setSelfPairs(prev => { const n = new Set(prev); n.delete(key); return n; }); setSelectedPairs(prev => { const n = new Set(prev); n.delete(key); return n; }); setPairCopies(prev => { const n = { ...prev }; delete n[key]; return n; }); }} style={{ marginLeft: "auto", padding: "3px 10px", fontSize: "10px", fontWeight: "600", background: "rgba(220,38,38,0.1)", border: "1px solid rgba(220,38,38,0.25)", color: "#F87171", borderRadius: "5px", cursor: "pointer" }}>Remove</button>
                   </div>
-                </div>
-              )}
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -981,8 +1014,8 @@ export default function TimetableConfig({
                       if (psi === -1) return;
                       taken.add(k);
                       if (p.isLab) {
-                        const np = SLOTS.slice(psi + 1).find(n => n.type === "period");
-                        if (np) taken.add(pd + "|" + np.time);
+                        const np = SLOTS[psi + 1];
+                        if (np && np.type === "period") taken.add(pd + "|" + np.time);
                         return;
                       }
                       const wanted = parseInt((subjectConfig || allSubjectConfig || []).find(sc => sc.subject === p.subject)?.doublePerWeek) || 0;
@@ -1002,8 +1035,8 @@ export default function TimetableConfig({
                     if (s.type === "break") return;
                     const pin = pinnedSlots[day + "|" + s.time];
                     if (pin?.isLab) {
-                      const nextPeriod = SLOTS.slice(si + 1).find(ns => ns.type === "period");
-                      if (nextPeriod) absorbedTimes.add(nextPeriod.time);
+                      const nextPeriod = SLOTS[si + 1];
+                      if (nextPeriod?.type === "period") absorbedTimes.add(nextPeriod.time);
                     } else if (pin && doubleKeys.has(day + "|" + s.time)) {
                       absorbedTimes.add(SLOTS[si + 1].time);
                     }
@@ -1026,7 +1059,22 @@ export default function TimetableConfig({
                             onClick={() => openPinModal(day, s.time)}
                             onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDragOver(key); }}
                             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(null); }}
-                            onDrop={e => { e.preventDefault(); setDragOver(null); if (!dragItem) return; const entry = { subject: dragItem.subject, isLab: dragItem.isLab }; if (dragItem.batchBSubject) entry.batchBSubject = dragItem.batchBSubject; setPinnedSlots(p => ({ ...p, [key]: entry })); setDragItem(null); }}
+                            onDrop={e => {
+                              e.preventDefault(); setDragOver(null);
+                              if (!dragItem) return;
+                              if (dragItem.isLab) {
+                                const si = SLOTS.findIndex(x => x.time === s.time);
+                                if (si === -1 || SLOTS[si + 1]?.type !== "period") {
+                                  if (toast$) toast$("A 2-period lab cannot cross a break or end at the last period", "error");
+                                  setDragItem(null);
+                                  return;
+                                }
+                              }
+                              const entry = { subject: dragItem.subject, isLab: dragItem.isLab };
+                              if (dragItem.batchBSubject) entry.batchBSubject = dragItem.batchBSubject;
+                              setPinnedSlots(p => ({ ...p, [key]: entry }));
+                              setDragItem(null);
+                            }}
                             style={{ position: "relative", verticalAlign: "middle", textAlign: "left", height: "54px", borderRadius: "7px", border: isOver ? "2px dashed rgba(234,179,8,0.7)" : pin?.isLab ? "1.5px solid rgba(234,179,8,0.55)" : pin ? "1.5px solid rgba(234,179,8,0.4)" : "1px solid rgba(255,255,255,0.07)", background: isOver ? "rgba(234,179,8,0.1)" : pin?.isLab ? "rgba(234,179,8,0.13)" : pin ? "rgba(234,179,8,0.08)" : "rgba(255,255,255,0.02)", cursor: dragItem ? "copy" : "pointer", transition: "all 0.15s", padding: "2px", boxShadow: pin?.isLab ? "inset 3px 0 0 #EAB308" : pin ? "inset 3px 0 0 #EAB308" : "none" }}>
                             {pin ? (
                               <>

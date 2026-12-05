@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getRooms, getSections, getSubjects, getFaculty, aiTodayWorkload, getTimetable, aiLabUtilization, getAuditLogs } from '../services/api';
+import { getRooms, getSections, getSubjects, getFaculty, aiTodayWorkload, getTimetable, aiLabUtilization, getAuditLogs, getDepartments } from '../services/api';
 import { useLocation } from "react-router-dom";
 // ✅ ADD THIS HOOK (Auto scroll to top)
 const useScrollToTop = () => {
@@ -37,6 +37,8 @@ export default function DashboardUltra() {
   const [activeDay, setActiveDay] = useState(todayIdx >= 0 ? ALL_DAYS[todayIdx] : "Monday");
   const [dayEntries, setDayEntries] = useState([]);
   const [dayLoading, setDayLoading] = useState(true);
+  const [departments, setDepartments] = useState([]);
+  const [deptFilter, setDeptFilter] = useState("All");
   const [clusterFilter, setClusterFilter] = useState("All");
   const [semesterFilter, setSemesterFilter] = useState("All");
   const [sectionFilter, setSectionFilter] = useState("All");
@@ -50,8 +52,8 @@ export default function DashboardUltra() {
   useEffect(() => {
     const fetchStats = async () => {
       try {
-        const [r, s, sub, f] = await Promise.all([
-          getRooms(), getSections(), getSubjects(), getFaculty()
+        const [r, s, sub, f, d] = await Promise.all([
+          getRooms(), getSections(), getSubjects(), getFaculty(), getDepartments().catch(() => ({ data: [] }))
         ]);
         const statsData = {
           rooms: r.data?.length || 0,
@@ -61,6 +63,7 @@ export default function DashboardUltra() {
           coreSubjects: (sub.data || []).filter(subj => subj.is_core).length,
         };
         setStats(statsData);
+        setDepartments(d.data || []);
       } catch { /* swallow */ }
       finally { setLoading(false); }
     };
@@ -135,6 +138,7 @@ export default function DashboardUltra() {
         setDayEntries(res.data || []);
         // Reset all filters when the day changes — a cluster/semester/section
         // picked on Monday may not even exist on Tuesday
+        setDeptFilter("All");
         setClusterFilter("All");
         setSemesterFilter("All");
         setSectionFilter("All");
@@ -259,42 +263,25 @@ export default function DashboardUltra() {
             <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#94A3B8", maxWidth: "650px", lineHeight: 1.5 }}>
               {isAdmin
                 ? `Logged in as ${userEmail}. Generate conflict-free timetables in seconds with AI.`
-                : "View system statistics and analytics. Login as admin to generate and manage timetables."
+                : `Logged in as ${userEmail}. View your scoped schedule analytics and daily timetable.`
               }
             </p>
 
-            {isAdmin && (
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <span style={{ position: "relative", width: "8px", height: "8px", flexShrink: 0 }}>
-                    <span style={{ position: "absolute", inset: 0, borderRadius: "50%", background: "#10B981", animation: "pulseDot 2s ease-in-out infinite" }} />
-                    <span style={{ position: "absolute", inset: 0, borderRadius: "50%", background: "#10B981" }} />
-                  </span>
-                  <span style={{ fontSize: "11px", color: "#10B981", fontWeight: "700", fontFamily: "JetBrains Mono, monospace", letterSpacing: "0.5px" }}>AI SCHEDULER READY</span>
-                </div>
-                <div style={{ display: "flex", alignItems: "flex-start", gap: "9px", padding: "10px 14px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "10px", maxWidth: "480px" }}>
-                  <span style={{ fontSize: "14px", flexShrink: 0 }}>💡</span>
-                  <span style={{ fontSize: "11.5px", color: "#94A3B8", lineHeight: 1.5 }}>{DASHBOARD_TIPS[tipIndex]}</span>
-                </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ position: "relative", width: "8px", height: "8px", flexShrink: 0 }}>
+                  <span style={{ position: "absolute", inset: 0, borderRadius: "50%", background: "#10B981", animation: "pulseDot 2s ease-in-out infinite" }} />
+                  <span style={{ position: "absolute", inset: 0, borderRadius: "50%", background: "#10B981" }} />
+                </span>
+                <span style={{ fontSize: "11px", color: "#10B981", fontWeight: "700", fontFamily: "JetBrains Mono, monospace", letterSpacing: "0.5px" }}>
+                  {isAdmin ? "AI SCHEDULER READY" : "LIVE SCHEDULE VIEW"}
+                </span>
               </div>
-            )}
-
-            {!isAdmin && (
-              <button onClick={() => navigate("/login")} style={{
-                padding: "16px 36px",
-                background: "linear-gradient(135deg, #EAB308, #F59E0B)",
-                border: "none",
-                borderRadius: "12px",
-                color: "#0A0C12",
-                fontSize: "15px",
-                fontWeight: "700",
-                cursor: "pointer",
-                transition: "all 0.3s",
-                boxShadow: "0 4px 20px rgba(234,179,8,0.4)"
-              }}>
-                🔐 Login as Admin
-              </button>
-            )}
+              <div style={{ display: "flex", alignItems: "flex-start", gap: "9px", padding: "10px 14px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "10px", maxWidth: "480px" }}>
+                <span style={{ fontSize: "14px", flexShrink: 0 }}>💡</span>
+                <span style={{ fontSize: "11.5px", color: "#94A3B8", lineHeight: 1.5 }}>{DASHBOARD_TIPS[tipIndex]}</span>
+              </div>
+            </div>
           </div>
 
           {/* Real-Time Clock */}
@@ -337,22 +324,24 @@ export default function DashboardUltra() {
               }).toUpperCase()}
             </div>
 
-            <button onClick={openActivityModal} style={{
-              marginTop: "14px",
-              padding: "8px 16px",
-              background: "rgba(255,255,255,0.06)",
-              border: "1px solid rgba(255,255,255,0.15)",
-              borderRadius: "8px",
-              color: "#94A3B8",
-              fontSize: "11px",
-              fontWeight: "600",
-              cursor: "pointer",
-              fontFamily: "JetBrains Mono, monospace",
-              letterSpacing: "0.5px",
-              width: "100%"
-            }}>
-              🔄 View All Activity
-            </button>
+            {isAdmin && (
+              <button onClick={openActivityModal} style={{
+                marginTop: "14px",
+                padding: "8px 16px",
+                background: "rgba(255,255,255,0.06)",
+                border: "1px solid rgba(255,255,255,0.15)",
+                borderRadius: "8px",
+                color: "#94A3B8",
+                fontSize: "11px",
+                fontWeight: "600",
+                cursor: "pointer",
+                fontFamily: "JetBrains Mono, monospace",
+                letterSpacing: "0.5px",
+                width: "100%"
+              }}>
+                🔄 View All Activity
+              </button>
+            )}
           </div> 
         </div> 
 
@@ -498,21 +487,47 @@ export default function DashboardUltra() {
               </div>
             );
 
-            const clusterScopedPreview = clusterFilter === "All"
+            const deptLabel = (did) => {
+              const d = departments.find(x => String(x.id) === String(did));
+              return d ? (d.code || d.name) : `Dept ${did}`;
+            };
+            const deptScopedPreview = deptFilter === "All"
               ? dayEntries
-              : dayEntries.filter(e => String(e.cluster) === clusterFilter);
+              : dayEntries.filter(e => String(e.department_id) === deptFilter);
+            const clusterScopedPreview = clusterFilter === "All"
+              ? deptScopedPreview
+              : deptScopedPreview.filter(e => String(e.cluster) === clusterFilter);
             const semesterScopedPreview = semesterFilter === "All"
               ? clusterScopedPreview
               : clusterScopedPreview.filter(e => String(e.semester) === semesterFilter);
 
-            const clusterOptions = [...new Set(dayEntries.map(e => e.cluster).filter(c => c !== null && c !== undefined))].map(String).sort();
+            const deptIds = [...new Set(dayEntries.map(e => e.department_id).filter(d => d !== null && d !== undefined))].map(String);
+            const clusterOptions = [...new Set(deptScopedPreview.map(e => e.cluster).filter(c => c !== null && c !== undefined))].map(String).sort();
             const semesterOptions = [...new Set(clusterScopedPreview.map(e => e.semester).filter(s => s !== null && s !== undefined))].map(String).sort((a, b) => a - b);
             const sectionOptionsPreview = [...new Set(semesterScopedPreview.map(e => e.section).filter(Boolean))];
 
-            const hasAnyContext = clusterOptions.length > 0 || semesterOptions.length > 0 || sectionOptionsPreview.length > 0;
+            const hasAnyContext = deptIds.length > 0 || clusterOptions.length > 0 || semesterOptions.length > 0 || sectionOptionsPreview.length > 0;
 
             return hasAnyContext ? (
               <div style={{ marginBottom: "20px" }}>
+                {deptIds.length > 1 ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "11px", color: "#64748B", fontFamily: "JetBrains Mono, monospace", textTransform: "uppercase", letterSpacing: "1px", minWidth: "70px" }}>Department:</span>
+                    {["All", ...deptIds].map(opt => (
+                      <button key={opt} onClick={() => { setDeptFilter(opt); setClusterFilter("All"); setSemesterFilter("All"); setSectionFilter("All"); }} style={{
+                        padding: "6px 14px", borderRadius: "20px",
+                        border: deptFilter === opt ? "1px solid #EAB308" : "1px solid rgba(255,255,255,0.1)",
+                        background: deptFilter === opt ? "rgba(234,179,8,0.18)" : "rgba(255,255,255,0.03)",
+                        color: deptFilter === opt ? "#EAB308" : "#94A3B8",
+                        fontWeight: deptFilter === opt ? "700" : "500",
+                        fontSize: "11px", cursor: "pointer", transition: "all 0.2s", fontFamily: "JetBrains Mono, monospace"
+                      }}>
+                        {opt === "All" ? "All" : deptLabel(opt)}
+                      </button>
+                    ))}
+                  </div>
+                ) : deptIds.length === 1 && filterInfoRow("Department", deptLabel(deptIds[0]))}
+
                 {clusterOptions.length > 1
                   ? filterPillRow("Cluster", clusterOptions, clusterFilter, (v) => { setClusterFilter(v); setSemesterFilter("All"); setSectionFilter("All"); })
                   : clusterOptions.length === 1 && filterInfoRow("Cluster", clusterOptions[0])}
@@ -548,11 +563,14 @@ export default function DashboardUltra() {
               };
              const initials = (name) => (name || "?").split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase();
 
-              // Cascading filter: cluster narrows semester options, semester
-              // narrows section options, each applied on top of the last.
-              const clusterScoped = clusterFilter === "All"
+              // Cascading filter: department -> cluster -> semester -> section
+              const deptScoped = deptFilter === "All"
                 ? dayEntries
-                : dayEntries.filter(e => String(e.cluster) === clusterFilter);
+                : dayEntries.filter(e => String(e.department_id) === deptFilter);
+
+              const clusterScoped = clusterFilter === "All"
+                ? deptScoped
+                : deptScoped.filter(e => String(e.cluster) === clusterFilter);
 
               const semesterScoped = semesterFilter === "All"
                 ? clusterScoped
@@ -617,7 +635,7 @@ export default function DashboardUltra() {
               return (
                 <div>
                   {facultyBars.length > 0 && (
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px", marginBottom: "24px" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "20px", marginBottom: "24px" }}>
                       {/* Bar chart — faculty load for this day */}
                       <div style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", borderRadius: "14px", padding: "18px 20px" }}>
                         <div style={{ fontSize: "11px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "14px" }}>
@@ -787,7 +805,7 @@ export default function DashboardUltra() {
                   ))}
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: "10px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
                   {ALL_DAYS.map(day => {
                     const isToday = day === todayName;
                     const sessions = byDay[day];

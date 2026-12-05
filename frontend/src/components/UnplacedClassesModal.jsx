@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 
 const startOf = (time) => (time || "").split("-")[0].trim();
 
@@ -17,11 +17,17 @@ export default function UnplacedClassesModal({
   onClose,
 }) {
   const [picks, setPicks] = useState({}); // item id -> { day, time }
-  const [facs, setFacs] = useState({});   // item id -> faculty name chosen for it
+  const [facs, setFacs] = useState({});   // item id (or id:A / id:B) -> faculty name chosen for it
 
-  useEffect(() => { setPicks({}); setFacs({}); }, [items]);
-
-  const facOf = (it) => facs[it.id] ?? it.facultyName;
+  const facOf = (it) => {
+    if (facs[it.id] !== undefined) return facs[it.id];
+    if (it.isBatchSplit) {
+      const a = facs[`${it.id}:A`] ?? it.batchA?.facultyName ?? "";
+      const b = facs[`${it.id}:B`] ?? it.batchB?.facultyName ?? "";
+      return [a, b].filter(n => n && n !== "—" && n !== "-").join(" / ") || "—";
+    }
+    return it.facultyName;
+  };
   const namesOf = (name) => (name || "").split("/").map(n => n.trim()).filter(n => n && n !== "—" && n !== "-");
 
   const covered = (time, span) => {
@@ -53,8 +59,12 @@ export default function UnplacedClassesModal({
     if (data.some(e => e.day === day && covered(e.time, e.span).some(t => times.includes(t))))
       return { state: "blocked", reason: "This section already has a class here" };
 
-    const targetRoomId = it.roomId || defaultRoomId;
-    if (isRoomBusy && targetRoomId && times.some(t => isRoomBusy(targetRoomId, day, t))) {
+    const units = it.isBatchSplit ? [it.batchA || {}, it.batchB || {}] : [it];
+    const roomBusy = isRoomBusy && units.some(u => {
+      const targetRoomId = u.room_id || u.roomId || it.roomId || defaultRoomId;
+      return targetRoomId && times.some(t => isRoomBusy(targetRoomId, day, t));
+    });
+    if (roomBusy) {
       return { state: "blocked", reason: "Room is already booked by another section then" };
     }
 
@@ -82,12 +92,30 @@ export default function UnplacedClassesModal({
   const leftCount = items.length - readyCount;
 
   const apply = () => {
+    const resolveIds = (name) => namesOf(name)
+      .map(n => facultyList.find(f => f.name === n))
+      .filter(Boolean)
+      .map(f => Number(f.id || f._id));
     const placements = items.filter(isReady).map(it => {
+      if (it.isBatchSplit) {
+        const facA = facs[`${it.id}:A`] ?? it.batchA?.facultyName ?? "—";
+        const facB = facs[`${it.id}:B`] ?? it.batchB?.facultyName ?? "—";
+        const idsA = resolveIds(facA);
+        const idsB = resolveIds(facB);
+        return {
+          id: it.id,
+          subject: it.subject,
+          isLab: true,
+          isBatchSplit: true,
+          batchA: { ...(it.batchA || {}), facultyName: facA, faculty_id: idsA[0] ?? it.batchA?.faculty_id ?? null },
+          batchB: { ...(it.batchB || {}), facultyName: facB, faculty_id: idsB[0] ?? it.batchB?.faculty_id ?? null },
+          span: it.span,
+          day: picks[it.id].day,
+          time: picks[it.id].time,
+        };
+      }
       const fName = facOf(it);
-      const matchedIds = namesOf(fName)
-        .map(n => facultyList.find(f => f.name === n))
-        .filter(Boolean)
-        .map(f => Number(f.id || f._id));
+      const matchedIds = resolveIds(fName);
       return {
         id: it.id,
         subject: it.subject,
@@ -98,6 +126,7 @@ export default function UnplacedClassesModal({
         span: it.span,
         isCore: it.isCore,
         isLabNamed: it.isLabNamed,
+        isLab: !!it.isLab,
         day: picks[it.id].day,
         time: picks[it.id].time,
       };
@@ -199,24 +228,55 @@ export default function UnplacedClassesModal({
                   </tbody>
                 </table>
 
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", marginTop: "10px" }}>
-                  <span style={{ fontSize: "11px", color: "#64748B", minWidth: "110px" }}>Faculty:</span>
-                  <select
-                    value={facName}
-                    onChange={e => setFacs(prev => ({ ...prev, [it.id]: e.target.value }))}
-                    style={{ flex: 1, padding: "6px 10px", borderRadius: "7px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", fontSize: "12px", outline: "none", fontFamily: "Sora,sans-serif" }}
-                  >
-                    {!facKnown && <option value={facName}>{facName || "— none —"}</option>}
-                    {facultyList.map(f => {
-                      const busy = p ? !!facBusyAt(f.name, p.day, p.time, it.span) : false;
+                {it.isBatchSplit ? (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "8px", marginTop: "10px" }}>
+                    {[
+                      { label: `B1 (${it.batchA?.subject || "Batch 1"})`, key: `${it.id}:A`, cur: facs[`${it.id}:A`] ?? it.batchA?.facultyName ?? "" },
+                      { label: `B2 (${it.batchB?.subject || "Batch 2"})`, key: `${it.id}:B`, cur: facs[`${it.id}:B`] ?? it.batchB?.facultyName ?? "" },
+                    ].map(b => {
+                      const known = facultyList.some(f => f.name === b.cur);
                       return (
-                        <option key={String(f.id || f._id)} value={f.name} disabled={busy && f.name !== facName}>
-                          {f.name}{busy ? " (busy at this time)" : ""}
-                        </option>
+                        <div key={b.key} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                          <span style={{ fontSize: "10.5px", color: "#64748B", minWidth: "90px" }}>{b.label}:</span>
+                          <select
+                            value={b.cur}
+                            onChange={e => setFacs(prev => ({ ...prev, [b.key]: e.target.value }))}
+                            style={{ flex: 1, padding: "6px 10px", borderRadius: "7px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", fontSize: "12px", outline: "none", fontFamily: "Sora,sans-serif" }}
+                          >
+                            {!known && <option value={b.cur}>{b.cur || "— none —"}</option>}
+                            {facultyList.map(f => {
+                              const busy = p ? !!facBusyAt(f.name, p.day, p.time, it.span) : false;
+                              return (
+                                <option key={String(f.id || f._id)} value={f.name} disabled={busy && f.name !== b.cur}>
+                                  {f.name}{busy ? " (busy at this time)" : ""}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
                       );
                     })}
-                  </select>
-                </div>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", marginTop: "10px" }}>
+                    <span style={{ fontSize: "11px", color: "#64748B", minWidth: "110px" }}>Faculty:</span>
+                    <select
+                      value={facName}
+                      onChange={e => setFacs(prev => ({ ...prev, [it.id]: e.target.value }))}
+                      style={{ flex: 1, padding: "6px 10px", borderRadius: "7px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", fontSize: "12px", outline: "none", fontFamily: "Sora,sans-serif" }}
+                    >
+                      {!facKnown && <option value={facName}>{facName || "— none —"}</option>}
+                      {facultyList.map(f => {
+                        const busy = p ? !!facBusyAt(f.name, p.day, p.time, it.span) : false;
+                        return (
+                          <option key={String(f.id || f._id)} value={f.name} disabled={busy && f.name !== facName}>
+                            {f.name}{busy ? " (busy at this time)" : ""}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
               </div>
             );
           })}

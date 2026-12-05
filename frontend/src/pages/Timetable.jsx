@@ -9,7 +9,7 @@ import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import * as XLSX from 'xlsx';
 import { getInstitutionConfig } from '../services/api';
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 // ✅ ADD THIS HOOK (Auto scroll to top)
 const useScrollToTop = () => {
@@ -225,6 +225,7 @@ const buildOthersMap = ({ curId, grids, busy, periodSlots, sections }) => {
 export default function Timetable() {
 
   useScrollToTop();  // ✅ ADD THIS LINE
+  const navigate = useNavigate();
   injectFonts();
   const currentUser = myUser();
   const isAdmin = currentUser.role === "admin";
@@ -402,6 +403,8 @@ export default function Timetable() {
   const knownPairKeysRef = useRef(new Set());
   const skipNextDeptReadRef = useRef(false);
   const skipNextSectionClearRef = useRef(false);
+  const skipNextAssignmentsSyncRef = useRef(false);
+  const skipNextUnlistedSectionFallbackRef = useRef(false);
   const prevSelectionRef = useRef(null);
   const hydratedScopeRef = useRef(`${initDept ?? "shared"}|${initCluster ?? 1}|${initSectionId ?? ""}`);
   useEffect(() => {
@@ -681,6 +684,10 @@ export default function Timetable() {
   // auto-matching within the section's own department.
   useEffect(() => {
     if (!initialLoadDone || !selSectionId || !selSection || !hdr.academicYear) return;
+    if (skipNextAssignmentsSyncRef.current) {
+      skipNextAssignmentsSyncRef.current = false;
+      return;
+    }
     const parity = selSection.semester % 2 === 1 ? "odd" : "even";
     let cancelled = false;
     const timer = setTimeout(() => {
@@ -771,8 +778,20 @@ export default function Timetable() {
   useEffect(() => {
     if (filteredSections.length > 0) {
       const cur = filteredSections.find(s => String(s.id) === String(selSectionId));
-      if (!cur) setSelSectionId(String(filteredSections[0].id));
+      if (!cur) {
+        if (skipNextUnlistedSectionFallbackRef.current) {
+          skipNextUnlistedSectionFallbackRef.current = false;
+          return;
+        }
+        setSelSectionId(String(filteredSections[0].id));
+      } else {
+        skipNextUnlistedSectionFallbackRef.current = false;
+      }
     } else if (sections.length > 0) {
+      if (skipNextUnlistedSectionFallbackRef.current) {
+        skipNextUnlistedSectionFallbackRef.current = false;
+        return;
+      }
       setSelSectionId("");
     }
   }, [filteredSections, sections, selSectionId]);
@@ -1352,6 +1371,8 @@ export default function Timetable() {
 
     const pinnedSubjectCount = {};
     const pinnedLabsPerDay = {};
+    const pinnedPairCounts = {};
+    const pinnedSingleLabCounts = {};
     // ✅ Pinned pairs (dragged onto specific days) bypass the random
     // pairUnits logic entirely, so they never alternated — each pin just
     // replayed batchA/batchB in whatever order it was dragged. This
@@ -1364,7 +1385,7 @@ export default function Timetable() {
     Object.entries(pinnedSlots).forEach(([key, pin]) => {
       const [pDay, pTime] = key.split("|");
       const lCfgPin = pin.isLab ? activeLabConfig.find(l => l.name === pin.subject) : null;
-      const subCfgPin = !pin.isLab ? activeSubjectConfig.find(s => s.subject === pin.subject) : null;
+      const subCfgPin = !pin.isLab ? (visibleSubjectConfig.find(s => s.subject === pin.subject) || activeSubjectConfig.find(s => s.subject === pin.subject)) : null;
       const facIdsPin = pin.isLab
         ? (lCfgPin?.facultyIds || []).map(Number).filter(Number.isInteger)
         : (subCfgPin?.theoryFacultyId ? [Number(subCfgPin.theoryFacultyId)] : []);
@@ -1372,13 +1393,29 @@ export default function Timetable() {
         ? (lCfgPin?.facultyIds || []).map(id => getFacName(id)).filter(f => f && f !== "—").join("/") || "—"
         : getFacName(subCfgPin?.theoryFacultyId || "");
 
+      const piPin = getSlotIndex(pTime);
+      const siPin = SLOTS.findIndex(x => x.time === pTime);
+      if (pin.isLab) {
+        const adjacentLabSlot =
+          piPin !== -1 &&
+          piPin + 1 < PERIOD_SLOTS.length &&
+          siPin !== -1 &&
+          SLOTS[siPin + 1]?.type === "period" &&
+          !occupiedKeys.has(`${pDay}|${piPin}`) &&
+          !occupiedKeys.has(`${pDay}|${piPin + 1}`);
+        if (!adjacentLabSlot) return;
+      }
+
       if (pin.isLab && pin.batchBSubject) {
         const lCfgPinB = activeLabConfig.find(l => l.name === pin.batchBSubject);
         const facIdsPinB = (lCfgPinB?.facultyIds || []).map(Number).filter(Number.isInteger);
         const facNameB = (lCfgPinB?.facultyIds || []).map(id => getFacName(id)).filter(f => f && f !== "—").join("/") || "—";
-        const pinPairKey = [pin.subject, pin.batchBSubject].sort().join("|");
+        const pinPairKey = pin.subject === pin.batchBSubject
+          ? `${pin.subject}/${pin.batchBSubject}`
+          : [pin.subject, pin.batchBSubject].sort().join("|");
         const pinOccIdx = pinPairOccurrenceCount[pinPairKey] || 0;
         pinPairOccurrenceCount[pinPairKey] = pinOccIdx + 1;
+        pinnedPairCounts[pinPairKey] = (pinnedPairCounts[pinPairKey] || 0) + 1;
         const pinSwap = pinOccIdx % 2 === 1;
         const unitA = { subject: pin.subject, facultyName: facName, faculty_ids: facIdsPin, roomName: lCfgPin?.roomName || null, room_id: lCfgPin?.roomId || (selRoomId ? Number(selRoomId) : null) };
         const unitB = { subject: pin.batchBSubject, facultyName: facNameB, faculty_ids: facIdsPinB, roomName: lCfgPinB?.roomName || null, room_id: lCfgPinB?.roomId || (selRoomId ? Number(selRoomId) : null) };
@@ -1410,9 +1447,10 @@ export default function Timetable() {
           room_id: pinRoomId, roomName: pin.isLab ? (lCfgPin?.roomName || null) : undefined,
         });
         if (!pin.isLab && pinSpan === 2) pinnedDoubleCount[pin.subject] = (pinnedDoubleCount[pin.subject] || 0) + 1;
+        if (pin.isLab) pinnedSingleLabCounts[pin.subject] = (pinnedSingleLabCounts[pin.subject] || 0) + 1;
       }
 
-      const pi = getSlotIndex(pTime);
+      const pi = piPin;
       if (pi !== -1) occupiedKeys.add(`${pDay}|${pi}`);
       if (!pin.isLab) {
         const lastSpan = finalData[finalData.length - 1].span || 1;
@@ -1420,12 +1458,6 @@ export default function Timetable() {
         if (lastSpan === 2 && pi !== -1) occupiedKeys.add(`${pDay}|${pi + 1}`);
       } else {
         if (pi !== -1 && pi + 1 < PERIOD_SLOTS.length) occupiedKeys.add(`${pDay}|${pi + 1}`);
-        // ✅ FIXED: track BOTH the primary lab and its Batch 2 partner as
-        // "already used" for this day — previously only pin.subject was
-        // recorded, so a lab pinned as Batch 2 (e.g. ADA in a C/ADA pin)
-        // stayed in the random-placement pool, got treated as unpaired,
-        // and wasted a lab-slot that a real unpinned pair (like MC/C++)
-        // needed, causing it to randomly drop out of the timetable.
         if (!pinnedLabsPerDay[pDay]) pinnedLabsPerDay[pDay] = [];
         pinnedLabsPerDay[pDay].push(pin.subject);
         if (pin.batchBSubject) pinnedLabsPerDay[pDay].push(pin.batchBSubject);
@@ -1473,72 +1505,103 @@ export default function Timetable() {
     };
 
     const unpinnedLabDays = DAYS.filter(d => !pinnedLabsPerDay[d]);
-    const allPinnedLabNames = new Set(Object.values(pinnedLabsPerDay).flat());
+    const availableLabDays = unpinnedLabDays.length > 0 ? unpinnedLabDays : DAYS;
 
-    // 1) Every checked cross-lab pairing → expanded into `copies` units.
+    // 1) Every checked cross-lab pairing → expanded into `copies` minus already pinned copies.
     const seenPairKeys = new Set();
     const pairUnits = [];
+    const crossInvolved = new Set();
     activeLabConfig.forEach(lab => {
       parsePairedNames(lab.pairedLabName).forEach(partnerName => {
         if (partnerName === lab.name) return;
         const pairKey = [lab.name, partnerName].sort().join("|");
         if (!selectedPairs.has(pairKey)) return;
-        if (allPinnedLabNames.has(lab.name) || allPinnedLabNames.has(partnerName)) return;
         if (seenPairKeys.has(pairKey)) return;
         seenPairKeys.add(pairKey);
-        const copies = pairCopies[pairKey] || 1;
+        crossInvolved.add(lab.name);
+        crossInvolved.add(partnerName);
+        const alreadyPinned = (pinnedPairCounts[pairKey] || 0) + Math.max(pinnedSingleLabCounts[lab.name] || 0, pinnedSingleLabCounts[partnerName] || 0);
+        const copies = Math.max(0, (pairCopies[pairKey] || 1) - alreadyPinned);
         for (let i = 0; i < copies; i++) {
           pairUnits.push({ type: "pair", a: lab.name, b: partnerName, pairKey, swap: i % 2 === 1 });
         }
       });
     });
 
-    // 2) Every checked self-pair (same lab, Batch1+Batch2) → expanded
-    // into `copies` units too.
+    // 2) Every checked self-pair (same lab, Batch1+Batch2) → expanded into `copies` minus pinned copies.
     const selfPairUnits = [];
     [...selfPairs].forEach(key => {
       if (!selectedPairs.has(key)) return;
       const [a, b] = key.split("/");
-      if (allPinnedLabNames.has(a)) return;
-      const copies = pairCopies[key] || 1;
+      crossInvolved.add(a);
+      crossInvolved.add(b);
+      const alreadyPinned = (pinnedPairCounts[key] || 0) + (pinnedSingleLabCounts[a] || 0);
+      const copies = Math.max(0, (pairCopies[key] || 1) - alreadyPinned);
       for (let i = 0; i < copies; i++) {
         selfPairUnits.push({ type: "pair", a, b, pairKey: key, swap: i % 2 === 1 });
       }
     });
 
     // 3) Every individually-checked lab NOT already used above → single.
-    const involvedInAnyPair = new Set();
+    const involvedInAnyPair = new Set(crossInvolved);
     [...pairUnits, ...selfPairUnits].forEach(u => { involvedInAnyPair.add(u.a); involvedInAnyPair.add(u.b); });
     const singleUnits = activeLabConfig
-      .filter(l => selectedLabs.has(labSelectionKey(l)) && !involvedInAnyPair.has(l.name) && !allPinnedLabNames.has(l.name))
+      .filter(l => selectedLabs.has(labSelectionKey(l)) && !involvedInAnyPair.has(l.name) && !(pinnedSingleLabCounts[l.name] > 0))
       .map(l => ({ type: "single", lab: l.name }));
 
     const allLabUnits = shuffle([...pairUnits, ...selfPairUnits, ...singleUnits]);
 
-    // 4) Assign each unit to a day — round-robin across unpinned days,
+    // 4) Assign each unit to a day — round-robin across available days,
     // max 2 lab-units per day, and never the SAME lab twice on the same
-    // day (so 2x/3x copies of a pairing spread across different days,
-    // matching the reference timetable pattern).
+    // day.
     const unplacedLabs = [];
+    const buildUnplacedPairItem = (nameA, nameB) => {
+      const cfgA = activeLabConfig.find(l => l.name === nameA);
+      const cfgB = activeLabConfig.find(l => l.name === nameB);
+      const facA = getLabFacName(nameA);
+      const facB = getLabFacName(nameB);
+      return {
+        subject: `${nameA}/${nameB}`,
+        facultyName: [facA, facB].filter(Boolean).join(" / ") || "—",
+        span: 2,
+        isLab: true,
+        isLabNamed: true,
+        isBatchSplit: true,
+        batchA: { subject: nameA, facultyName: facA, faculty_ids: (cfgA?.facultyIds || []).map(Number), roomName: cfgA?.roomName || null, room_id: cfgA?.roomId || (selRoomId ? Number(selRoomId) : null) },
+        batchB: { subject: nameB, facultyName: facB, faculty_ids: (cfgB?.facultyIds || []).map(Number), roomName: cfgB?.roomName || null, room_id: cfgB?.roomId || (selRoomId ? Number(selRoomId) : null) },
+      };
+    };
+    const buildUnplacedSingleLabItem = (labName) => {
+      const cfg = activeLabConfig.find(l => l.name === labName) || {};
+      return {
+        subject: labName,
+        facultyName: getLabFacName(labName),
+        roomId: cfg.roomId || (selRoomId ? Number(selRoomId) : null),
+        roomName: cfg.roomName || null,
+        span: 2,
+        isLab: true,
+        isLabNamed: true,
+      };
+    };
     const dayUnitMap = {};
     const dayCounts = {};
     const labDayUsed = {};
-    unpinnedLabDays.forEach(d => { dayUnitMap[d] = []; dayCounts[d] = 0; });
+    availableLabDays.forEach(d => { dayUnitMap[d] = []; dayCounts[d] = 0; });
 
     let dayCursor = 0;
     allLabUnits.forEach(unit => {
       const labsNeeded = unit.type === "pair" ? [unit.a, unit.b] : [unit.lab];
-      for (let attempt = 0; attempt < unpinnedLabDays.length; attempt++) {
-        const day = unpinnedLabDays[(dayCursor + attempt) % unpinnedLabDays.length];
+      for (let attempt = 0; attempt < availableLabDays.length; attempt++) {
+        const day = availableLabDays[(dayCursor + attempt) % availableLabDays.length];
         if (dayCounts[day] >= 2) continue;
         if (labsNeeded.some(n => labDayUsed[n]?.has(day))) continue;
         dayUnitMap[day].push(unit);
         dayCounts[day]++;
         labsNeeded.forEach(n => { if (!labDayUsed[n]) labDayUsed[n] = new Set(); labDayUsed[n].add(day); });
-        dayCursor = (dayCursor + attempt + 1) % unpinnedLabDays.length;
+        dayCursor = (dayCursor + attempt + 1) % availableLabDays.length;
         return;
       }
-      unplacedLabs.push(unit.type === "pair" ? `${unit.a}/${unit.b}` : unit.lab);
+      unplacedLabs.push(unit.type === "pair" ? buildUnplacedPairItem(unit.a, unit.b) : buildUnplacedSingleLabItem(unit.lab));
     });
 
     // 5) Place each day's units into actual time slots.
@@ -1576,7 +1639,7 @@ export default function Timetable() {
             const roomIdB = labCfgB?.roomId || (selRoomId ? Number(selRoomId) : null);
             if (isRoomBlocked(roomIdA, day, t0) || isRoomBlocked(roomIdA, day, t1)) continue;
             if (isRoomBlocked(roomIdB, day, t0) || isRoomBlocked(roomIdB, day, t1)) continue;
-            if (roomIdA && roomIdB && String(roomIdA) === String(roomIdB)) continue;
+            if (batch1Name !== batch2Name && labCfgA?.roomId && labCfgB?.roomId && String(labCfgA.roomId) === String(labCfgB.roomId)) continue;
             const freeFacIdsOf = (labCfg) => (labCfg?.facultyIds || [])
               .filter(fid => {
                 const name = getFacName(fid);
@@ -1598,7 +1661,7 @@ export default function Timetable() {
             placedPair = true;
             break;
           }
-          if (!placedPair) unplacedLabs.push(`${batch1Name}/${batch2Name}`);
+          if (!placedPair) unplacedLabs.push(buildUnplacedPairItem(batch1Name, batch2Name));
           slotOffset++;
           return;
         }
@@ -1642,7 +1705,7 @@ export default function Timetable() {
           slotOffset++;
           return;
         }
-        unplacedLabs.push(labName);
+        unplacedLabs.push(buildUnplacedSingleLabItem(labName));
         slotOffset++;
       });
     });
@@ -1654,7 +1717,7 @@ export default function Timetable() {
     const isLabNamedSubject = (name) => /\blab(oratory)?\b/i.test(name || "");
 
     const theoryTokens = [];
-    activeSubjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc)) && (!selSection?.department_id || !sc.department_id || String(sc.department_id) === String(selSection.department_id))).forEach(sc => {
+    visibleSubjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc))).forEach(sc => {
       const totalHours = parseInt(sc.hoursPerWeek) || 0;
       const pinned = pinnedSubjectCount[sc.subject] || 0;
       const remaining = Math.max(0, totalHours - pinned);
@@ -1710,7 +1773,7 @@ export default function Timetable() {
 
         const freeIdxRaw = getFreeIndices(day);
         if (freeIdxRaw.length === 0) continue;
-        const freeIdx = orderIndicesByPreference(freeIdxRaw, PERIOD_SLOTS, true);
+        const freeIdx = orderIndicesByPreference(freeIdxRaw, PERIOD_SLOTS, !!isCore);
 
         if (isDouble) {
           for (let fi = 0; fi < freeIdx.length - 1; fi++) {
@@ -1838,15 +1901,18 @@ export default function Timetable() {
     setAllSectionGrids(newAll);
     const found = checkConflicts(finalData, selSectionId, dbBusyList);
     setShowConflictModal(found.length > 0);
-    // Classes that couldn't be placed without a clash → popup to place them by hand
-    setUnplacedItems(unplacedTheory.map((t, i) => ({
-      id: i, subject: t.subject, facultyName: t.facultyName,
-      span: t.isDouble ? 2 : 1, isCore: !!t.isCore, isLabNamed: !!t.isLabNamed,
-    })));
-    setShowUnplacedModal(unplacedTheory.length > 0);
+    const allUnplacedItems = [
+      ...unplacedLabs.map((u, i) => ({ ...u, id: `lab_${i}` })),
+      ...unplacedTheory.map((t, i) => ({
+        id: `theory_${i}`, subject: t.subject, facultyName: t.facultyName,
+        span: t.isDouble ? 2 : 1, isCore: !!t.isCore, isLabNamed: !!t.isLabNamed, isLab: !!t.isLabNamed,
+      })),
+    ];
+    setUnplacedItems(allUnplacedItems);
+    setShowUnplacedModal(allUnplacedItems.length > 0);
     setActiveTab("timetable");
 
-    const coreSubjectsTotal = activeSubjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc)) && sc.isCore && (!selSection?.department_id || !sc.department_id || String(sc.department_id) === String(selSection.department_id))).length;
+    const coreSubjectsTotal = visibleSubjectConfig.filter(sc => selectedSubjects.has(subjectSelectionKey(sc)) && sc.isCore).length;
     const coreEntriesPlaced = finalData.filter(e => !e.isLab && e.isCore);
     const coreInMorning = coreEntriesPlaced.filter(e => isMorningSlot(e.time)).length;
     setGenSummary({
@@ -1856,14 +1922,14 @@ export default function Timetable() {
       coreInMorning,
       timeTakenMs: Math.round(performance.now() - genStartTime),
       unplaced: [
-        ...unplacedLabs.map(n => `${n} (lab)`),
+        ...unplacedLabs.map(l => `${l.subject} (lab)`),
         ...Object.entries(unplacedTheory.reduce((a, t) => { a[t.subject] = (a[t.subject] || 0) + (t.isDouble ? 2 : 1); return a; }, {}))
           .map(([s, h]) => `${s} (${h}h)`),
       ],
     });
 
     const otherSectionsCount = Object.keys(allSectionGrids).filter(k => String(k) !== String(selSectionId)).length;
-    if (unplacedTheory.length > 0 || unplacedLabs.length > 0) {
+    if (allUnplacedItems.length > 0) {
       toast$("Some items couldn't be placed without a clash — see the banner above, then Regenerate or pin them by hand", "warn");
     } else if (found.length > 0) {
       toast$(`Generated with ${found.length} conflict(s) — try regenerating`, "warn");
@@ -1874,12 +1940,37 @@ export default function Timetable() {
         toast$("✓ Timetable generated — no conflicts!");
       }
     }
-  }, [activeSubjectConfig, activeLabConfig, facultyList, selSectionId, selSection, selRoomId, allSectionGrids, checkConflicts, pinnedSlots, selectedSubjects, selectedLabs, selectedPairs, selfPairs, pairCopies, DAYS, SLOTS, PERIOD_SLOTS, initialLoadDone, fetchBusySlots, sections]);
+  }, [visibleSubjectConfig, activeSubjectConfig, activeLabConfig, facultyList, selSectionId, selSection, selRoomId, allSectionGrids, checkConflicts, pinnedSlots, selectedSubjects, selectedLabs, selectedPairs, selfPairs, pairCopies, DAYS, SLOTS, PERIOD_SLOTS, initialLoadDone, fetchBusySlots, sections]);
 
   const handleApplyConflictResolution = (selections, moves = {}) => {
     // swap one faculty inside an "A/B/C" list; drops duplicates if the new one is already there
     const swapFac = (s, oldN, newN) =>
       [...new Set((s || "").split("/").map(x => x.trim()).map(x => (x === oldN ? newN : x)))].join("/");
+    const replaceFacUnit = (unit, oldN, newFac) => {
+      const newId = Number(newFac.id || newFac._id);
+      const nextName = swapFac(unit.facultyName, oldN, newFac.name);
+      const oldNames = (unit.facultyName || "").split("/").map(x => x.trim()).filter(Boolean);
+      const oldIdx = oldNames.findIndex(n => n === oldN);
+      const prevIds = Array.isArray(unit.faculty_ids) ? [...unit.faculty_ids] : (unit.faculty_id != null ? [unit.faculty_id] : []);
+      let nextIds;
+      if (oldIdx !== -1 && prevIds.length === oldNames.length) {
+        nextIds = [...new Set(prevIds.map((id, i) => (i === oldIdx ? newId : id)))];
+      } else if (oldNames.length <= 1) {
+        nextIds = [newId];
+      } else {
+        nextIds = [...new Set(nextName.split("/").map(x => x.trim()).map(n => {
+          if (n === newFac.name) return newId;
+          const m = facultyList.find(f => f.name === n);
+          return m ? Number(m.id || m._id) : null;
+        }).filter(id => id != null))];
+      }
+      return {
+        ...unit,
+        facultyName: nextName,
+        faculty_id: nextIds.length === 1 ? nextIds[0] : null,
+        faculty_ids: nextIds,
+      };
+    };
     const moveOf = (c) => moves[`${c.day}|${c.time}|${c.facultyName}`];
 
     let updated = data;
@@ -1910,15 +2001,14 @@ export default function Timetable() {
         return e.isBatchSplit
           ? {
               ...e,
-              batchA: { ...e.batchA, facultyName: swapFac(e.batchA?.facultyName, c.facultyName, newFac.name), ...(e.batchA?.facultyName?.includes(c.facultyName) ? { faculty_id: Number(newFac.id || newFac._id), faculty_ids: [Number(newFac.id || newFac._id)] } : {}) },
-              batchB: { ...e.batchB, facultyName: swapFac(e.batchB?.facultyName, c.facultyName, newFac.name), ...(e.batchB?.facultyName?.includes(c.facultyName) ? { faculty_id: Number(newFac.id || newFac._id), faculty_ids: [Number(newFac.id || newFac._id)] } : {}) },
+              batchA: (e.batchA?.facultyName || "").split("/").map(x => x.trim()).includes(c.facultyName)
+                ? replaceFacUnit(e.batchA, c.facultyName, newFac)
+                : e.batchA,
+              batchB: (e.batchB?.facultyName || "").split("/").map(x => x.trim()).includes(c.facultyName)
+                ? replaceFacUnit(e.batchB, c.facultyName, newFac)
+                : e.batchB,
             }
-          : {
-              ...e,
-              facultyName: swapFac(e.facultyName, c.facultyName, newFac.name),
-              faculty_id: Number(newFac.id || newFac._id),
-              faculty_ids: [Number(newFac.id || newFac._id)],
-            };
+          : replaceFacUnit(e, c.facultyName, newFac);
       });
     });
     setData(updated);
@@ -1935,13 +2025,21 @@ export default function Timetable() {
 
   const handleApplyUnplaced = (placements) => {
     if (!placements.length) return;
-    const added = placements.map(p => ({
-      day: p.day, time: p.time, subject: p.subject, isLab: !!p.isLabNamed,
-      span: p.span, isDouble: p.span === 2, facultyName: p.facultyName,
-      faculty_id: p.faculty_id ?? null, faculty_ids: p.faculty_ids || [],
-      room_id: p.room_id ?? (selRoomId ? Number(selRoomId) : null),
-      isCore: !!p.isCore,
-    }));
+    const added = placements.map(p => (
+      p.isBatchSplit
+        ? {
+            day: p.day, time: p.time, isLab: true, span: p.span || 2, isBatchSplit: true,
+            batchA: p.batchA,
+            batchB: p.batchB,
+          }
+        : {
+            day: p.day, time: p.time, subject: p.subject, isLab: !!(p.isLab || p.isLabNamed),
+            span: p.span, isDouble: p.span === 2 && !p.isLab, facultyName: p.facultyName,
+            faculty_id: p.faculty_id ?? null, faculty_ids: p.faculty_ids || [],
+            room_id: p.room_id ?? (selRoomId ? Number(selRoomId) : null),
+            isCore: !!p.isCore,
+          }
+    ));
     const updated = [...data, ...added];
     setData(updated);
     setAllSectionGrids({ ...allSectionGrids, [selSectionId]: updated });
@@ -1952,8 +2050,8 @@ export default function Timetable() {
       ...prev,
       totalEntries: updated.length,
       unplaced: [
-        ...(prev.unplaced || []).filter(x => /\(lab\)$/.test(x)),
-        ...Object.entries(remaining.reduce((a, t) => { a[t.subject] = (a[t.subject] || 0) + t.span; return a; }, {}))
+        ...remaining.filter(it => it.isLab).map(it => `${it.subject} (lab)`),
+        ...Object.entries(remaining.filter(it => !it.isLab).reduce((a, t) => { a[t.subject] = (a[t.subject] || 0) + t.span; return a; }, {}))
           .map(([sub, h]) => `${sub} (${h}h)`),
       ],
     }));
@@ -2105,13 +2203,19 @@ export default function Timetable() {
       skipNextSectionClearRef.current = true;
       hydratedScopeRef.current = `${targetDept || "shared"}|${targetClust || 1}|${targetSecId || ""}`;
     }
+    if (tt.section_id) skipNextUnlistedSectionFallbackRef.current = true;
+    if (tt.subject_config?.length) skipNextAssignmentsSyncRef.current = true;
     if (isAdmin && tt.department_id != null && String(tt.department_id) !== String(selDepartment)) {
       switchDepartment(String(tt.department_id), { preserveState: true });
     }
     if (isAdmin && tt.cluster != null) {
       setSelCluster(Number(tt.cluster));
     }
-    if (tt.semester != null) setSelSemester(Number(tt.semester));
+    if (tt.semester != null) {
+      const semNum = Number(tt.semester);
+      setSelSemester(semNum);
+      setSemesterType(semNum % 2 === 1 ? "odd" : "even");
+    }
     if (tt.timetable_data) setData(tt.timetable_data);
     if (tt.subject_config) setSubjectConfig(tt.subject_config);
     if (tt.lab_config) setLabConfig(tt.lab_config);
@@ -2258,10 +2362,12 @@ export default function Timetable() {
     // text literally contains the word "lab" — real lab names like ADA,
     // DBMS, MC, PY don't contain that substring, which was causing every
     // edited lab cell to collapse from a 2-slot span down to 1.
+    const prevEntry = data.find(d => d.day === day && d.time === time);
     const matchedLab = activeLabConfig.find(l => l.name.toLowerCase() === v.toLowerCase());
-    const matchedSubj = activeSubjectConfig.find(s => s.subject.toLowerCase() === v.toLowerCase());
+    const matchedSubj = visibleSubjectConfig.find(s => s.subject.toLowerCase() === v.toLowerCase()) || activeSubjectConfig.find(s => s.subject.toLowerCase() === v.toLowerCase());
     const isLab = !!matchedLab || v.toLowerCase().includes("lab");
-    const span = isLab ? 2 : 1;
+    const isDoubleTheory = !isLab && !!(prevEntry?.isDouble || (prevEntry && prevEntry.span === 2 && !prevEntry.isLab));
+    const span = (isLab || isDoubleTheory) ? 2 : 1;
     let coveredSet = new Set([time]);
     if (span === 2) {
       const pi = PERIOD_SLOTS.findIndex(p => p.time === time);
@@ -2269,7 +2375,8 @@ export default function Timetable() {
       const si0 = SLOTS.findIndex(s => s.time === time);
       const si1 = nextPeriod ? SLOTS.findIndex(s => s.time === nextPeriod.time) : -1;
       if (!nextPeriod || si0 === -1 || si1 !== si0 + 1) {
-        toast$("A 2-period lab requires two consecutive teaching periods without a break", "error");
+        toast$(isLab ? "A 2-period lab requires two consecutive teaching periods without a break" : "A 2-period class requires two consecutive teaching periods without a break", "error");
+        setEditCell(null);
         return;
       }
       coveredSet.add(nextPeriod.time);
@@ -2292,6 +2399,7 @@ export default function Timetable() {
         time,
         subject: matchedLab?.name || matchedSubj?.subject || v,
         isLab,
+        isDouble: isDoubleTheory,
         span,
         isCore: !!matchedSubj?.isCore,
         facultyName,
@@ -2310,7 +2418,7 @@ export default function Timetable() {
   };
 
   const allSubjectLabOptions = () => [
-    ...activeSubjectConfig.map(s => ({ value: s.subject, label: s.subject, isLab: false })),
+    ...visibleSubjectConfig.map(s => ({ value: s.subject, label: s.subject, isLab: false })),
     ...activeLabConfig.map(l => ({ value: l.name, label: l.name + " (LAB)", isLab: true })),
   ];
 
@@ -2326,14 +2434,12 @@ export default function Timetable() {
     else {
       const isLab = allSubjectLabOptions().find(o => o.value === pinSubjectSel)?.isLab || false;
       const pinEntry = { subject: pinSubjectSel, isLab };
-      // ✅ Batch 2 partner is no longer picked here — it's read straight
-      // from the lab's pairing set in the top-level Batch Pairing section
-      // (TimetableConfig.jsx), so pinning a paired lab auto-includes its
-      // partner without a separate selection in this modal.
       if (isLab) {
-        // ✅ A lab may have multiple partners now — auto-attach defaults
-        // to the first one. Use the PAIR chips in "Pin Subjects & Labs to
-        // Slots" to pin a specific partner combo instead.
+        const si = SLOTS.findIndex(x => x.time === pinModal.time);
+        if (si === -1 || SLOTS[si + 1]?.type !== "period") {
+          toast$("A 2-period lab cannot cross a break or end at the last period", "error");
+          return;
+        }
         const pairedNames = parsePairedNames(activeLabConfig.find(l => l.name === pinSubjectSel)?.pairedLabName);
         if (pairedNames.length > 0) pinEntry.batchBSubject = pairedNames[0];
       }
@@ -2347,10 +2453,19 @@ export default function Timetable() {
     if (!data.length) { toast$("Generate a timetable first!", "error"); setExportModal(false); return; }
     setExporting(true);
     try {
+      if (!tableRef.current) {
+        setActiveTab("timetable");
+        await new Promise(r => setTimeout(r, 180));
+      }
+      if (!tableRef.current) {
+        toast$("Open the Timetable tab before exporting", "error");
+        setExporting(false);
+        return;
+      }
       if (format === "word") {
-        const html = tableRef.current ? tableRef.current.innerHTML : "";
+        const html = tableRef.current.innerHTML;
         const wordHtml = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"/><style>@page WordSection1{size:841.9pt 595.3pt;mso-page-orientation:landscape;margin:36pt}body{font-family:"Times New Roman",serif}table{border-collapse:collapse;width:100%}td,th{border:1px solid #000;padding:6pt 8pt;font-size:9pt}th{background:#111;color:#fff;font-weight:bold}</style></head><body><div>${html}</div></body></html>`;
-        const blob = new Blob(["﻿", wordHtml], { type: "application/msword" });
+        const blob = new Blob(["\ufeff", wordHtml], { type: "application/msword" });
         const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = "Timetable.doc"; a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000); toast$("Word exported!");
       } else {
@@ -2454,14 +2569,15 @@ export default function Timetable() {
             <div style={{ fontFamily: "Sora,sans-serif", fontSize: "18px", fontWeight: "700", color: "#EAB308", marginBottom: "6px" }}>Export Timetable</div>
             <div style={{ fontSize: "11px", color: "#64748B", fontFamily: "Sora,sans-serif", marginBottom: "16px" }}>Choose export format</div>
 
-            {/* Department selector - full width */}
-            <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "12px", padding: "14px 16px", marginBottom: "16px" }}>
-              <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px", fontFamily: "Sora,sans-serif" }}>🏢 Department</div>
-              <select style={{ ...selectSt, width: "100%", minWidth: "100%" }} value={selDepartment} onChange={e => switchDepartment(e.target.value)}>
-                <option value="">— Select Department —</option>
-                {departments.map(d => <option key={d.id} value={d.id}>{d.name} ({d.code})</option>)}
-              </select>
-            </div>
+            {isAdmin && (
+              <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "12px", padding: "14px 16px", marginBottom: "16px" }}>
+                <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "8px", fontFamily: "Sora,sans-serif" }}>🏢 Department</div>
+                <select style={{ ...selectSt, width: "100%", minWidth: "100%" }} value={selDepartment} onChange={e => switchDepartment(e.target.value)}>
+                  <option value="">— Select Department —</option>
+                  {departments.map(d => <option key={d.id} value={d.id}>{d.name} ({d.code})</option>)}
+                </select>
+              </div>
+            )}
 
             {/* Format buttons - 3 columns */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "12px", marginBottom: "16px" }}>
@@ -2486,7 +2602,7 @@ export default function Timetable() {
             <div style={{ fontSize: "11px", color: "#64748B", fontFamily: "Sora,sans-serif", marginBottom: "20px" }}>{pinModal.day} · {pinModal.time}</div>
             <select value={pinSubjectSel} onChange={e => setPinSubjectSel(e.target.value)} style={{ ...selectSt, width: "100%", fontSize: "14px", padding: "10px 12px", marginBottom: "18px" }} autoFocus>
               <option value="">— Remove pin —</option>
-              {activeSubjectConfig.length > 0 && <optgroup label="── Subjects ──">{activeSubjectConfig.map(s => <option key={subjectSelectionKey(s)} value={s.subject}>{s.subject} ({s.code})</option>)}</optgroup>}
+              {visibleSubjectConfig.length > 0 && <optgroup label="── Subjects ──">{visibleSubjectConfig.map(s => <option key={subjectSelectionKey(s)} value={s.subject}>{s.subject} ({s.code})</option>)}</optgroup>}
               {activeLabConfig.length > 0 && <optgroup label="── Labs ──">{activeLabConfig.map(l => <option key={l.id} value={l.name}>{l.name} (LAB)</option>)}</optgroup>}
             </select>
             {/* ✅ Batch 2 pairing is now read-only here — it reflects
@@ -2513,6 +2629,7 @@ export default function Timetable() {
 
       {showConflictModal && conflictDetails.length > 0 && (
         <ConflictResolutionModal
+          key={conflictDetails.map(c => `${c.day}|${c.time}|${c.facultyName}`).join(";")}
           conflictDetails={conflictDetails}
           data={data}
           facultyList={activeFacultyList}
@@ -2530,6 +2647,7 @@ export default function Timetable() {
 
       {showUnplacedModal && !showConflictModal && unplacedItems.length > 0 && (
         <UnplacedClassesModal
+          key={unplacedItems.map(it => it.id).join(";")}
           items={unplacedItems}
           data={data}
           facultyList={activeFacultyList}
@@ -2638,7 +2756,7 @@ export default function Timetable() {
             setSelectedLabs={setSelectedLabs}
             updateLab={updateLab}
           facultyList={activeFacultyList}
-          subjectConfig={activeSubjectConfig}
+          subjectConfig={visibleSubjectConfig}
             allSubjectConfig={subjectConfig}
             selectedSubjects={selectedSubjects}
             setSelectedSubjects={setSelectedSubjects}
@@ -2663,6 +2781,7 @@ export default function Timetable() {
             setPairCopies={setPairCopies}
             refreshLabs={refreshLabs}
             refreshFaculty={refreshFaculty}
+            toast$={toast$}
           />
         )}
 
@@ -2748,7 +2867,7 @@ export default function Timetable() {
         gap: '20px'
       }}>
         <button
-          onClick={() => window.location.href = '/sections'}
+          onClick={() => navigate('/sections')}
           title="Previous: Sections"
           style={{
             width: '38px',
@@ -2770,7 +2889,7 @@ export default function Timetable() {
           ←
         </button>
         <button
-          onClick={() => window.location.href = '/additional-timetable'}
+          onClick={() => navigate('/additional-timetable')}
           title="Next: Additional Timetable"
           style={{
             width: '38px',

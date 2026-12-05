@@ -1741,12 +1741,6 @@ def ocr_status():
 
 @router.post("/upload-generate")
 async def upload_and_generate(file: UploadFile = File(...)):
-    if not OCR_AVAILABLE:
-        raise HTTPException(status_code=503, detail={
-            "error": "Tesseract OCR engine not available.",
-            "fix":   "Install from https://github.com/UB-Mannheim/tesseract/wiki",
-        })
-
     filename     = (file.filename or "untitled").strip()
     content_type = (file.content_type or "").lower()
     raw_bytes    = await file.read()
@@ -1906,6 +1900,11 @@ async def upload_and_generate(file: UploadFile = File(...)):
         images = [img]
 
     # ── OCR ──
+    if not OCR_AVAILABLE:
+        raise HTTPException(status_code=503, detail={
+            "error": "Tesseract OCR engine not available.",
+            "fix":   "Install from https://github.com/UB-Mannheim/tesseract/wiki",
+        })
     try:
         entries, raw_text, strategy_report = run_all_strategies(images)
     except Exception as e:
@@ -1949,15 +1948,105 @@ async def upload_alias(file: UploadFile = File(...)):
 
 upload_alias
 
+def _rows_to_table_response(all_rows: list, source: str, target: str, raw_text: str = "") -> JSONResponse:
+    cleaned_rows = [
+        [("" if c is None else str(c).strip()) for c in row]
+        for row in all_rows
+        if row and any(c is not None and str(c).strip() for c in row)
+    ]
+    if len(cleaned_rows) < 2:
+        raise HTTPException(status_code=422, detail="File must have at least 2 non-empty rows (header + data)")
+
+    headers = list(cleaned_rows[0])
+    while headers and not headers[-1]:
+        headers.pop()
+    if not headers or not any(headers):
+        raise HTTPException(status_code=422, detail="No column headers found in first row")
+
+    records = []
+    for row_values in cleaned_rows[1:]:
+        record = {}
+        for i, h in enumerate(headers):
+            if h:
+                record[h] = row_values[i] if i < len(row_values) else ""
+        if any(v for v in record.values()):
+            records.append(record)
+
+    return JSONResponse({
+        "success": len(records) > 0,
+        "source": source,
+        "target": target,
+        "records": records,
+        "entries_found": len(records),
+        "quality": "good" if len(records) >= 5 else "fair" if len(records) >= 1 else "poor",
+        "headers": headers,
+        "raw_text": raw_text[:3000] if raw_text else f"Extracted {len(records)} records from {len(headers)} columns",
+    })
+
+
+def _extract_image_table_rows(img) -> Tuple[list, str]:
+    data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
+    words = []
+    n = len(data.get("text", []))
+    for i in range(n):
+        txt = (data["text"][i] or "").strip()
+        if not txt:
+            continue
+        words.append({
+            "text": txt,
+            "left": int(data["left"][i]),
+            "top": int(data["top"][i]),
+            "width": int(data["width"][i]),
+            "height": int(data["height"][i]),
+        })
+    if not words:
+        return [], ""
+
+    words.sort(key=lambda w: (w["top"], w["left"]))
+    median_h = statistics.median([max(w["height"], 10) for w in words])
+    row_tol = max(12, int(median_h * 0.7))
+
+    lines = []
+    for w in words:
+        if not lines or abs(w["top"] - lines[-1]["top"]) > row_tol:
+            lines.append({"top": w["top"], "words": [w]})
+        else:
+            lines[-1]["words"].append(w)
+
+    rows = []
+    raw_lines = []
+    for line in lines:
+        line_words = sorted(line["words"], key=lambda w: w["left"])
+        cells = []
+        buf = [line_words[0]["text"]]
+        prev_right = line_words[0]["left"] + line_words[0]["width"]
+        gap_tol = max(25, int(median_h * 1.4))
+        for w in line_words[1:]:
+            if w["left"] - prev_right > gap_tol:
+                cells.append(" ".join(buf))
+                buf = [w["text"]]
+            else:
+                buf.append(w["text"])
+            prev_right = w["left"] + w["width"]
+        if buf:
+            cells.append(" ".join(buf))
+        rows.append(cells)
+        raw_lines.append(" | ".join(cells))
+    return rows, "\n".join(raw_lines)
+
+
 @router.post("/extract-table")
 async def extract_table(
     file: UploadFile = File(...),
     target: str = Query("faculty", description="Target: faculty, subjects, rooms, sections, labs")
 ):
     """
-    Extract tabular data (faculty/subjects/rooms/sections) from Excel/PDF/Image.
-    This is different from upload-generate which extracts timetables.
+    Extract tabular data (faculty/subjects/rooms/sections/labs) from Excel/PDF/DOCX/Image.
     """
+    target_norm = (target or "faculty").strip().lower()
+    if target_norm not in {"faculty", "subjects", "rooms", "sections", "labs"}:
+        raise HTTPException(status_code=422, detail="Invalid target; must be one of: faculty, subjects, rooms, sections, labs")
+
     filename = (file.filename or "untitled").strip()
     content_type = (file.content_type or "").lower()
     raw_bytes = await file.read()
@@ -1969,78 +2058,93 @@ async def extract_table(
 
     file_type = file_info["file_type"]
 
-    # Handle XLSX files
     if file_type == "xlsx":
+        if file_info.get("extension") == ".xls":
+            raise HTTPException(status_code=400, detail="Legacy .xls binary format is not supported; please save as .xlsx")
+        if not XLSX_AVAILABLE:
+            raise HTTPException(status_code=503, detail="openpyxl is not installed")
         try:
-            import openpyxl
-            import io
-            
             wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
             ws = wb.active
-            
-            # Convert worksheet to list of lists
             all_rows = list(ws.iter_rows(values_only=True))
-            
-            if len(all_rows) < 2:
-                raise HTTPException(status_code=422, detail="Excel file must have at least 2 rows (header + data)")
-            
-            # First row = headers
-            headers = []
-            for cell in all_rows[0]:
-                if cell is not None:
-                    headers.append(str(cell).strip())
-                else:
-                    headers.append("")
-            
-            # Remove empty trailing headers
-            while headers and not headers[-1]:
-                headers.pop()
-            
-            if not headers:
-                raise HTTPException(status_code=422, detail="No column headers found in first row")
-            
-            # Remaining rows = data
-            records = []
-            for row_values in all_rows[1:]:  # Skip first row (headers)
-                # Skip completely empty rows
-                if not any(cell is not None and str(cell).strip() for cell in row_values):
-                    continue
-                
-                record = {}
-                for i, value in enumerate(row_values):
-                    if i < len(headers) and headers[i]:
-                        # Convert value to string, handle None
-                        if value is None:
-                            record[headers[i]] = ""
-                        else:
-                            record[headers[i]] = str(value).strip()
-                
-                # Only add record if it has at least one non-empty value
-                if any(v for v in record.values()):
-                    records.append(record)
-            
             wb.close()
-            
-            return JSONResponse({
-                "success": len(records) > 0,
-                "source": "xlsx_direct",
-                "records": records,
-                "entries_found": len(records),
-                "quality": "good" if len(records) >= 5 else "fair" if len(records) >= 1 else "poor",
-                "headers": headers,  # Include headers for debugging
-                "raw_text": f"Extracted {len(records)} records from {len(headers)} columns",
-            })
-
+            return _rows_to_table_response(all_rows, "xlsx_direct", target_norm)
         except HTTPException:
             raise
         except Exception as e:
             print(f"[OCR] Excel parse failed: {e}")
-            raise HTTPException(
-                status_code=500,
-                detail="Excel parse failed. Verify the spreadsheet format and headers.",
-            )
+            raise HTTPException(status_code=500, detail="Excel parse failed. Verify the spreadsheet format and headers.")
 
-    raise HTTPException(
-        status_code=400,
-        detail=f"Unsupported file type '{file_type}' for table extraction; upload an XLSX spreadsheet.",
-    )
+    if file_type == "docx":
+        if not DOCX_AVAILABLE:
+            raise HTTPException(status_code=503, detail="python-docx is not installed")
+        try:
+            doc = DocxDocument(io.BytesIO(raw_bytes))
+            all_rows = []
+            for tbl in doc.tables:
+                for row in tbl.rows:
+                    all_rows.append([cell.text.strip() for cell in row.cells])
+            if not all_rows:
+                for para in doc.paragraphs:
+                    txt = (para.text or "").strip()
+                    if txt:
+                        cols = [c.strip() for c in re.split(r"\t+|\s{2,}|\|", txt) if c.strip()]
+                        if cols:
+                            all_rows.append(cols)
+            return _rows_to_table_response(all_rows, "docx_table", target_norm)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Word parse failed: {e}")
+
+    if file_type == "pdf":
+        all_rows = []
+        raw_text = ""
+        if PDFPLUMBER_AVAILABLE:
+            try:
+                with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+                    for page in pdf.pages:
+                        raw_text += (page.extract_text() or "") + "\n"
+                        for tbl in (page.extract_tables() or []):
+                            for row in tbl:
+                                all_rows.append(row)
+            except Exception:
+                pass
+        if not all_rows and raw_text.strip():
+            for line in raw_text.splitlines():
+                line = line.strip()
+                if line:
+                    cols = [c.strip() for c in re.split(r"\t+|\s{2,}|\|", line) if c.strip()]
+                    if len(cols) >= 2:
+                        all_rows.append(cols)
+        if not all_rows and PDF_AVAILABLE and OCR_AVAILABLE:
+            try:
+                images = convert_from_bytes(raw_bytes, dpi=250, fmt="png")[:MAX_PDF_PAGES]
+                for img in images:
+                    rows, txt = _extract_image_table_rows(img)
+                    all_rows.extend(rows)
+                    raw_text += txt + "\n"
+            except Exception as e:
+                raise HTTPException(status_code=422, detail=f"PDF OCR failed: {e}")
+        if not all_rows:
+            raise HTTPException(status_code=422, detail="Could not extract a structured table from this PDF")
+        return _rows_to_table_response(all_rows, "pdf_table", target_norm, raw_text)
+
+    if file_type == "image":
+        if not OCR_AVAILABLE:
+            raise HTTPException(status_code=503, detail={
+                "error": "Tesseract OCR engine not available for image table extraction.",
+                "fix": "Install Tesseract OCR or upload an XLSX/DOCX/PDF file.",
+            })
+        try:
+            img = Image.open(io.BytesIO(raw_bytes))
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            all_rows, raw_text = _extract_image_table_rows(img)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Image table extraction failed: {e}")
+        return _rows_to_table_response(all_rows, "image_ocr_table", target_norm, raw_text)
+
+    raise HTTPException(status_code=400, detail=f"Unsupported file type '{file_type}' for table extraction.")

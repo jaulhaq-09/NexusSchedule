@@ -40,6 +40,7 @@ class InstitutionConfigUpdate(BaseModel):
     institution_name: Optional[str] = None
     institution_address: Optional[str] = None
     department_name: Optional[str] = None
+    logo_url: Optional[str] = None
 
 
 class InstitutionConfigResponse(BaseModel):
@@ -55,6 +56,7 @@ class InstitutionConfigResponse(BaseModel):
     institution_name: Optional[str] = None
     institution_address: Optional[str] = None
     department_name: Optional[str] = None
+    logo_url: Optional[str] = None
     logo_url: Optional[str] = None
     # Audit fields
     created_at: datetime
@@ -75,4 +77,5 @@ class StructureInfo(BaseModel):
     institution_name: Optional[str] = None
     institution_address: Optional[str] = None
     department_name: Optional[str] = None
+    logo_url: Optional[str] = None
     logo_url: Optional[str] = None

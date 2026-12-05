@@ -12,7 +12,13 @@ from app.models.room import Room
 from app.models.section import Section
 from app.models.institution_config import InstitutionConfig
 from app.routes.auth_routes import require_editor, get_current_user, in_scope
-from app.services.schedule_validation_service import _interval, lock_workspace_schedule, validate_additional_class
+from app.services.schedule_validation_service import (
+    _existing_schedule_reservations,
+    _interval,
+    check_additional_class_slot_grid,
+    lock_workspace_schedule,
+    validate_additional_class,
+)
 
 router = APIRouter(prefix="/api/additional-classes", tags=["additional_classes"], dependencies=[Depends(get_current_user)])
 
@@ -415,12 +421,16 @@ async def check_availability(check: AvailabilityCheck, db: Session = Depends(get
     ]
     availability_grid = {}
     semester = sections[0].semester
+    precomputed_existing = _existing_schedule_reservations(
+        db, me.workspace_id, check.academic_year, semester, check.section_ids
+    )
     for day in days:
         availability_grid[day] = {}
         for period in periods:
-            availability_grid[day][period] = check_slot_availability(
-                db, me, check.section_ids, faculty_id, check.room_id, day, period,
-                check.duration, check.academic_year, semester,
+            availability_grid[day][period] = check_additional_class_slot_grid(
+                db, me.workspace_id, check.academic_year, check.section_ids,
+                faculty_id, check.room_id, day, period, check.duration,
+                semester=semester, precomputed_existing=precomputed_existing,
             )
     return {"data": availability_grid}
 

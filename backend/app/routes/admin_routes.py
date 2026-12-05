@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from typing import Optional
 from app.database.db import SessionLocal
@@ -76,7 +76,7 @@ def get_stats(db: Session = Depends(get_db), _user: User = Depends(get_current_u
 
 
 @router.get("/audit-logs")
-def get_audit_logs(limit: Optional[int] = 10, db: Session = Depends(get_db), _user: User = Depends(require_admin)):
+def get_audit_logs(limit: int = Query(10, ge=1, le=500), db: Session = Depends(get_db), _user: User = Depends(require_admin)):
     """Return the most recent audit log entries, newest first."""
     logs = (
         db.query(AuditLog)

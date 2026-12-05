@@ -28,6 +28,10 @@ export default function Admin() {
   const [showAddUser, setShowAddUser] = useState(false);
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "faculty", department_id: "", cluster: "", faculty_id: "" });
   const [addingUser, setAddingUser] = useState(false);
+  const [credModal, setCredModal] = useState(null);
+  const [copiedField, setCopiedField] = useState("");
+  const [resendConfirmTarget, setResendConfirmTarget] = useState(null);
+  const [resendingCreds, setResendingCreds] = useState(false);
   const [statusUpdating, setStatusUpdating] = useState(null);
   const [editUser, setEditUser] = useState(null);
   const [editName, setEditName] = useState("");
@@ -101,12 +105,13 @@ export default function Admin() {
         getUsers().catch(() => ({ data: [] })),
       ]);
 
+      const activeTimetables = (ttArr || []).filter(tt => !tt.is_archived);
       const subjectsData = subjRes.data || [];
       const coreSubjects = subjectsData.filter(s => s.is_core).length;
       setExtraStats({
         coreSubjects,
         labs: (labRes.data || []).length,
-        savedTimetables: (ttArr || []).length,
+        savedTimetables: activeTimetables.length,
       });
 
       const usersData = usersRes.data || [];
@@ -137,7 +142,7 @@ export default function Admin() {
       ]);
 
       const sections = sectionsRes.data || [];
-      const timetables = savedTT || [];
+      const timetables = (savedTT || []).filter(tt => !tt.is_archived);
       // Only section-type saves count toward "scheduled" — matches the
       // filtering AdditionalTimetable.jsx already does for this data.
       const sectionTimetables = timetables.filter(tt => tt.type !== "faculty" && tt.section_id);
@@ -176,6 +181,7 @@ export default function Admin() {
     loadStats();
     loadOverviewExtras();
     loadOperationalData();
+    getFaculty().then(res => setFacultyList(res.data || [])).catch(() => {});
     API.get("/departments", { params: { include_inactive: true } }).then(res => setDepartments(res.data || [])).catch(() => { });
   }, []);
 
@@ -315,6 +321,24 @@ export default function Admin() {
     }
   };
 
+  const copyCredText = async (text, field) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch { /* ignore */ }
+      document.body.removeChild(ta);
+    }
+    setCopiedField(field);
+    setTimeout(() => setCopiedField(prev => (prev === field ? "" : prev)), 2000);
+  };
+
   const handleInvite = async () => {
     const name = newUser.name.trim();
     const email = newUser.email.trim();
@@ -330,13 +354,19 @@ export default function Admin() {
         department_id: newUser.department_id ? Number(newUser.department_id) : null,
         cluster: newUser.cluster ? Number(newUser.cluster) : null,
       });
-      if (res.data.email_sent) {
-        showToast(`✅ Login details emailed to ${email}`);
-      } else {
-        window.alert(`Account created, but the email could not be sent.\n\n${res.data.email_error || ""}\n\nShare these details manually:\nUsername: ${email}\nTemporary password: ${res.data.temp_password}`);
-      }
       setNewUser({ name: "", email: "", role: "faculty", department_id: "", cluster: "", faculty_id: "" });
       setShowAddUser(false);
+      setCopiedField("");
+      setCredModal({
+        title: "Account Created",
+        name,
+        email: res.data?.user?.email || email,
+        role: res.data?.user?.role || newUser.role,
+        tempPassword: res.data?.temp_password || "",
+        emailSent: !!res.data?.email_sent,
+        emailError: res.data?.email_error || "",
+      });
+      if (res.data?.email_sent) showToast(`✅ Login details emailed to ${email}`);
       loadUsers();
       loadOverviewExtras();
     } catch (err) {
@@ -346,17 +376,28 @@ export default function Admin() {
     }
   };
 
-  const handleResend = async (u) => {
-    if (!window.confirm(`Generate a new temporary password and email it to ${u.email}?`)) return;
+  const handleResend = async () => {
+    const u = resendConfirmTarget;
+    if (!u) return;
+    setResendingCreds(true);
     try {
       const res = await API.post(`/auth/users/${u.id}/resend-credentials`);
-      if (res.data.email_sent) {
-        showToast(`✅ New login details emailed to ${u.email}`);
-      } else {
-        window.alert(`The email could not be sent.\n\n${res.data.email_error || ""}\n\nShare these details manually:\nUsername: ${u.email}\nTemporary password: ${res.data.temp_password}`);
-      }
+      setResendConfirmTarget(null);
+      setCopiedField("");
+      setCredModal({
+        title: "Credentials Reset",
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        tempPassword: res.data?.temp_password || "",
+        emailSent: !!res.data?.email_sent,
+        emailError: res.data?.email_error || "",
+      });
+      if (res.data?.email_sent) showToast(`✅ New login details emailed to ${u.email}`);
     } catch (err) {
       showToast(err.response?.data?.detail || "Failed to resend", "error");
+    } finally {
+      setResendingCreds(false);
     }
   };
 
@@ -366,7 +407,11 @@ export default function Admin() {
       showToast("Name cannot be empty", "error");
       return;
     }
-    if ((editRole === "coordinator" || editRole === "faculty") && (!editDeptId || !editCluster || Number(editCluster) < 1)) {
+    if (editRole === "faculty" && !editFacultyId) {
+      showToast("Select which faculty record this account links to", "error");
+      return;
+    }
+    if (editRole === "coordinator" && (!editDeptId || !editCluster || Number(editCluster) < 1)) {
       showToast("Department and cluster are required", "error");
       return;
     }
@@ -375,10 +420,26 @@ export default function Admin() {
       if (editName.trim() !== editUser.name) {
         await updateUserProfile(editUser.id, editName.trim());
       }
-      const newFacultyId = editUser.faculty_id ?? null;
-      const newDeptId = (editRole === "coordinator" || editRole === "faculty") ? Number(editDeptId) : null;
-      const newCluster = (editRole === "coordinator" || editRole === "faculty") ? Number(editCluster) : null;
-      if (editRole !== editUser.role || newFacultyId !== editUser.faculty_id || ((editRole === "coordinator" || editRole === "faculty") && (newDeptId !== editUser.department_id || newCluster !== editUser.cluster))) {
+      const linkedFaculty = editFacultyId ? facultyList.find(f => String(f.id) === String(editFacultyId)) : null;
+      const newFacultyId = (editRole === "faculty" || editRole === "admin" || editRole === "coordinator")
+        ? (editFacultyId ? Number(editFacultyId) : null)
+        : null;
+      const newDeptId = editRole === "coordinator"
+        ? Number(editDeptId)
+        : editRole === "faculty"
+          ? (linkedFaculty?.department_id ?? null)
+          : null;
+      const newCluster = editRole === "coordinator"
+        ? Number(editCluster)
+        : editRole === "faculty"
+          ? (linkedFaculty?.cluster ?? null)
+          : null;
+      if (
+        editRole !== editUser.role ||
+        newFacultyId !== (editUser.faculty_id ?? null) ||
+        newDeptId !== (editUser.department_id ?? null) ||
+        newCluster !== (editUser.cluster ?? null)
+      ) {
         await updateUserRole(editUser.id, editRole, newFacultyId, newDeptId, newCluster);
       }
       showToast("✅ User updated");
@@ -646,7 +707,7 @@ export default function Admin() {
           </div>
 
           {/* ✅ NEW: Timetable Coverage + Recent Saved Timetables */}
-          <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.3fr", gap: "16px", marginBottom: "16px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "16px", marginBottom: "16px" }}>
             {/* Coverage */}
             <div style={{
               background: "rgba(255,255,255,0.05)", backdropFilter: "blur(20px)", border: "1px solid rgba(255,255,255,0.1)",
@@ -722,7 +783,7 @@ export default function Admin() {
           </div>
 
           {/* ✅ NEW: Additional Classes + Faculty Snapshots */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px", marginBottom: "16px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "16px", marginBottom: "16px" }}>
             <div style={{
               background: "rgba(255,255,255,0.05)", backdropFilter: "blur(20px)", border: "1px solid rgba(255,255,255,0.1)",
               borderRadius: "16px", padding: "22px", boxShadow: "0 1px 3px rgba(0,0,0,0.3)",
@@ -785,7 +846,7 @@ export default function Admin() {
                     onClick={() => handleDepartmentStatus(d)}
                     title={d.is_active === false ? "Reactivate" : "Deactivate"}
                     style={{ background: "none", border: "none", color: d.is_active === false ? "#34D399" : "#F87171", cursor: "pointer", fontSize: "12px", padding: 0 }}
-                  >✕</button>
+                  >{d.is_active === false ? "↻" : "✕"}</button>
                 </div>
               ))}
             </div>
@@ -1002,7 +1063,7 @@ export default function Admin() {
                             <td style={{ padding: "12px" }}>
                               <div style={{ display: "flex", gap: "8px" }}>
                                 <button
-                                  onClick={() => handleResend(u)}
+                                  onClick={() => setResendConfirmTarget(u)}
                                   style={{
                                     padding: "6px 12px", borderRadius: "6px", fontSize: "11px", fontWeight: "700",
                                     background: "rgba(168,85,247,0.1)", border: "1px solid rgba(168,85,247,0.3)",
@@ -1190,7 +1251,38 @@ export default function Admin() {
               <option value="admin">Admin</option>
             </select>
 
-            {(editRole === "coordinator" || editRole === "faculty") && (
+            {editRole === "faculty" && (
+              <>
+                <label style={{ display: "block", fontSize: "10px", color: "#64748B", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.8px", fontWeight: "700" }}>Faculty Record</label>
+                <select
+                  value={editFacultyId}
+                  onChange={(e) => {
+                    const fid = e.target.value;
+                    setEditFacultyId(fid);
+                    const f = facultyList.find(x => String(x.id) === fid);
+                    if (f) {
+                      setEditDeptId(f.department_id != null ? String(f.department_id) : "");
+                      setEditCluster(f.cluster != null ? String(f.cluster) : "");
+                    }
+                  }}
+                  style={{ ...inputSt, marginBottom: "12px", cursor: "pointer" }}
+                >
+                  <option value="">— Select faculty record —</option>
+                  {facultyList
+                    .filter(f => !users.some(u => u.id !== editUser.id && String(u.faculty_id) === String(f.id)))
+                    .map(f => (
+                      <option key={f.id} value={String(f.id)}>
+                        {f.name}{f.department_id ? ` · ${departments.find(d => d.id === f.department_id)?.code || `Dept ${f.department_id}`}` : ""}{f.cluster ? ` · C${f.cluster}` : ""}
+                      </option>
+                    ))}
+                </select>
+                <div style={{ fontSize: "11px", color: "#64748B", marginBottom: "18px" }}>
+                  Department and cluster are derived from the linked faculty record.
+                </div>
+              </>
+            )}
+
+            {editRole === "coordinator" && (
               <>
                 <label style={{ display: "block", fontSize: "10px", color: "#64748B", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.8px", fontWeight: "700" }}>Department</label>
                 <select
@@ -1346,6 +1438,161 @@ export default function Admin() {
         </div>
       )}
 
+      {/* Resend Credentials Confirmation Modal */}
+      {resendConfirmTarget && (
+        <div style={modalOverlaySt} onClick={() => !resendingCreds && setResendConfirmTarget(null)}>
+          <div onClick={(e) => e.stopPropagation()} style={modalCardSt("rgba(168,85,247,0.3)")}>
+            <h3 style={{ margin: "0 0 10px", fontSize: "18px", fontWeight: "700", color: "#C084FC" }}>
+              ✉ Resend Login Credentials
+            </h3>
+            <p style={{ margin: "0 0 22px", fontSize: "13.5px", color: "#94A3B8", lineHeight: 1.7 }}>
+              Generate a new temporary password for <strong style={{ color: "#F0EDE8" }}>{resendConfirmTarget.name}</strong> ({resendConfirmTarget.email}) and send it via email? Any previous password and active session for this user will stop working.
+            </p>
+            <div style={{ display: "flex", gap: "12px" }}>
+              <button onClick={handleResend} disabled={resendingCreds} style={{
+                flex: 1, padding: "12px", borderRadius: "10px",
+                background: "#A855F7", border: "none", color: "#FFF", fontSize: "13px", fontWeight: "700",
+                cursor: resendingCreds ? "wait" : "pointer", opacity: resendingCreds ? 0.6 : 1,
+                fontFamily: "Sora, sans-serif",
+              }}>
+                {resendingCreds ? "Sending…" : "Generate & Send"}
+              </button>
+              <button onClick={() => setResendConfirmTarget(null)} disabled={resendingCreds} style={{
+                flex: 1, padding: "12px", borderRadius: "10px",
+                background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)",
+                color: "#94A3B8", fontSize: "13px", fontWeight: "600",
+                cursor: resendingCreds ? "not-allowed" : "pointer", fontFamily: "Sora, sans-serif",
+              }}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Credentials Result Modal (Copyable Email & Temporary Password) */}
+      {credModal && (
+        <div style={modalOverlaySt} onClick={() => setCredModal(null)}>
+          <div onClick={(e) => e.stopPropagation()} style={modalCardSt(credModal.emailSent ? "rgba(16,185,129,0.35)" : "rgba(245,158,11,0.4)")}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px", gap: "10px" }}>
+              <h3 style={{ margin: 0, fontSize: "18px", fontWeight: "700", color: credModal.emailSent ? "#34D399" : "#FBBF24" }}>
+                {credModal.emailSent ? "✅ " : "⚠️ "}{credModal.title}
+              </h3>
+              <span style={{
+                fontSize: "10px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.7px",
+                padding: "4px 9px", borderRadius: "999px", fontFamily: "JetBrains Mono, monospace",
+                background: "rgba(234,179,8,0.12)", color: "#EAB308", border: "1px solid rgba(234,179,8,0.28)",
+              }}>
+                {credModal.role}
+              </span>
+            </div>
+
+            <div style={{
+              padding: "12px 14px", borderRadius: "10px", marginBottom: "18px", fontSize: "12.5px", lineHeight: 1.55,
+              background: credModal.emailSent ? "rgba(16,185,129,0.08)" : "rgba(245,158,11,0.08)",
+              border: `1px solid ${credModal.emailSent ? "rgba(16,185,129,0.25)" : "rgba(245,158,11,0.28)"}`,
+              color: credModal.emailSent ? "#A7F3D0" : "#FDE68A",
+            }}>
+              {credModal.emailSent ? (
+                <>Login details were emailed to <strong>{credModal.email}</strong>. You can also copy them below.</>
+              ) : (
+                <>
+                  <div><strong>Account is ready</strong>, but email delivery failed. Share these credentials manually:</div>
+                  {credModal.emailError && (
+                    <div style={{ marginTop: "6px", fontSize: "11px", color: "#FCA5A5", fontFamily: "JetBrains Mono, monospace", wordBreak: "break-word" }}>
+                      {credModal.emailError}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px", marginBottom: "18px" }}>
+              <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.09)", borderRadius: "10px", padding: "10px 12px" }}>
+                <div style={{ fontSize: "10px", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.8px", fontWeight: "700", marginBottom: "5px" }}>
+                  Username / Email
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+                  <span style={{ fontSize: "13px", color: "#F0EDE8", fontFamily: "JetBrains Mono, monospace", wordBreak: "break-all", userSelect: "all" }}>
+                    {credModal.email}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyCredText(credModal.email, "email")}
+                    style={{
+                      flexShrink: 0, padding: "5px 11px", borderRadius: "7px", fontSize: "11px", fontWeight: "700",
+                      background: copiedField === "email" ? "rgba(16,185,129,0.18)" : "rgba(255,255,255,0.08)",
+                      border: `1px solid ${copiedField === "email" ? "rgba(16,185,129,0.4)" : "rgba(255,255,255,0.14)"}`,
+                      color: copiedField === "email" ? "#34D399" : "#F0EDE8", cursor: "pointer", fontFamily: "Sora, sans-serif",
+                    }}
+                  >
+                    {copiedField === "email" ? "✓ Copied" : "Copy"}
+                  </button>
+                </div>
+              </div>
+
+              {credModal.tempPassword && (
+                <div style={{ background: "rgba(234,179,8,0.06)", border: "1px solid rgba(234,179,8,0.25)", borderRadius: "10px", padding: "10px 12px" }}>
+                  <div style={{ fontSize: "10px", color: "#CA8A04", textTransform: "uppercase", letterSpacing: "0.8px", fontWeight: "700", marginBottom: "5px" }}>
+                    Temporary Password
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+                    <span style={{ fontSize: "15px", fontWeight: "700", color: "#EAB308", fontFamily: "JetBrains Mono, monospace", letterSpacing: "0.6px", userSelect: "all" }}>
+                      {credModal.tempPassword}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyCredText(credModal.tempPassword, "password")}
+                      style={{
+                        flexShrink: 0, padding: "5px 11px", borderRadius: "7px", fontSize: "11px", fontWeight: "700",
+                        background: copiedField === "password" ? "rgba(16,185,129,0.18)" : "rgba(234,179,8,0.18)",
+                        border: `1px solid ${copiedField === "password" ? "rgba(16,185,129,0.4)" : "rgba(234,179,8,0.4)"}`,
+                        color: copiedField === "password" ? "#34D399" : "#EAB308", cursor: "pointer", fontFamily: "Sora, sans-serif",
+                      }}
+                    >
+                      {copiedField === "password" ? "✓ Copied" : "Copy"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <p style={{ margin: "0 0 18px", fontSize: "11.5px", color: "#94A3B8", lineHeight: 1.55 }}>
+              They will be prompted to set a permanent password on their first login.
+            </p>
+
+            <div style={{ display: "flex", gap: "10px" }}>
+              {credModal.tempPassword && (
+                <button
+                  type="button"
+                  onClick={() => copyCredText(`Username: ${credModal.email}\nTemporary password: ${credModal.tempPassword}`, "all")}
+                  style={{
+                    flex: 1, padding: "11px", borderRadius: "10px",
+                    background: copiedField === "all" ? "rgba(16,185,129,0.18)" : "rgba(255,255,255,0.08)",
+                    border: `1px solid ${copiedField === "all" ? "rgba(16,185,129,0.4)" : "rgba(255,255,255,0.14)"}`,
+                    color: copiedField === "all" ? "#34D399" : "#F0EDE8",
+                    fontSize: "13px", fontWeight: "700", cursor: "pointer", fontFamily: "Sora, sans-serif",
+                  }}
+                >
+                  {copiedField === "all" ? "✓ Copied All" : "📋 Copy All"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCredModal(null)}
+                style={{
+                  flex: 1, padding: "11px", borderRadius: "10px",
+                  background: "#EAB308", border: "none", color: "#0A0C12",
+                  fontSize: "13px", fontWeight: "700", cursor: "pointer", fontFamily: "Sora, sans-serif",
+                }}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Navigation Buttons — corner arrow, matches Faculty/Sections/Timetable. Admin is the last page, so only "Previous" is shown. */}
       <div style={{
         display: 'flex',
@@ -1353,7 +1600,7 @@ export default function Admin() {
         padding: '20px 0 24px'
       }}>
         <button
-          onClick={() => window.location.href = '/faculty-timetable'}
+          onClick={() => navigate('/faculty-timetable')}
           title="Previous: Faculty Timetable"
           style={{
             width: '38px',

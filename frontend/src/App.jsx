@@ -17,32 +17,24 @@ import FacultyTimetable from "./pages/FacultyTimetable";
 import ChangePassword from "./pages/ChangePassword";
 import ProfileMenu from "./components/ProfileMenu";
 import Sidebar, { EXPANDED_WIDTH, COLLAPSED_WIDTH } from "./components/Sidebar";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TOP BAR — Schedulo + current page name (left), Logout (right). Shared
 // across every layout below instead of duplicated per page.
 // ─────────────────────────────────────────────────────────────────────────────
-const PAGE_TITLES = {
-  "/dashboard": "Dashboard",
-  "/my-timetable": "My Timetable",
-  "/structure": "Structure",
-  "/faculty": "Faculty",
-  "/subjects": "Subjects",
-  "/labs": "Labs",
-  "/rooms": "Rooms",
-  "/sections": "Sections",
-  "/timetable": "Timetable",
-  "/additional-timetable": "Additional Timetable",
-  "/faculty-timetable": "Faculty Timetable",
-  "/admin": "Admin",
-};
+const PAGE_TITLES = {};
 
 function TopBar() {
   const navigate = useNavigate();
-  const location = useLocation();
-  const pageTitle = PAGE_TITLES[location.pathname] || "";
   const userEmail = localStorage.getItem("userEmail");
+  const [isMobile, setIsMobile] = React.useState(() => typeof window !== "undefined" && window.innerWidth < 900);
+
+  React.useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 900);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const handleLogout = () => {
     localStorage.removeItem("token");
@@ -64,7 +56,18 @@ function TopBar() {
       fontFamily: "Sora, sans-serif",
       position: "relative",
     }}>
-      <div style={{ fontSize: "14px", color: "#F0EDE8", fontWeight: "600", fontFamily: "Sora,sans-serif", animation: "topbarSlideIn 0.6s ease-out", display: "flex", alignItems: "center", gap: "8px" }}>
+      <div style={{ fontSize: "14px", color: "#F0EDE8", fontWeight: "600", fontFamily: "Sora,sans-serif", animation: "topbarSlideIn 0.6s ease-out", display: "flex", alignItems: "center", gap: "10px" }}>
+        {isMobile && (
+          <button
+            type="button"
+            aria-label="Open navigation menu"
+            onClick={() => window.dispatchEvent(new CustomEvent("sidebar-mobile-open"))}
+            style={{
+              background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)",
+              color: "#F0EDE8", borderRadius: "6px", padding: "5px 9px", cursor: "pointer", fontSize: "15px",
+            }}
+          >☰</button>
+        )}
         <span>👋</span><span>Welcome to Schedulo</span>
       </div>
 
@@ -74,46 +77,21 @@ function TopBar() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// LAYOUT WITH SIDEBAR — for pages that need sidebar (Dashboard)
-// ─────────────────────────────────────────────────────────────────────────────
-function LayoutWithSidebar() {
-  const [collapsed, setCollapsed] = React.useState(() => localStorage.getItem("sidebarCollapsed") === "true");
-
-  React.useEffect(() => {
-    const handler = (e) => setCollapsed(e.detail.collapsed);
-    window.addEventListener("sidebar-toggle", handler);
-    return () => window.removeEventListener("sidebar-toggle", handler);
-  }, []);
-
-  return (
-    <div style={{ display: "flex", minHeight: "100vh", background: "#0A0C12" }}>
-      <Sidebar />
-      <div style={{
-        flex: 1,
-        marginLeft: collapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH,
-        minHeight: "100vh",
-        overflowY: "auto",
-        display: "flex",
-        flexDirection: "column",
-        transition: "margin-left 0.2s ease",
-      }}>
-        <TopBar />
-        <Outlet />
-      </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // AUTHENTICATED LAYOUT — any logged-in role (admin, faculty, or user)
 function AuthenticatedLayout() {
-  const isAuthenticated = localStorage.getItem("isAuthenticated") === "true";
+  const isAuthenticated = localStorage.getItem("isAuthenticated") === "true" && !!localStorage.getItem("token");
   const [collapsed, setCollapsed] = React.useState(() => localStorage.getItem("sidebarCollapsed") === "true");
+  const [isMobile, setIsMobile] = React.useState(() => typeof window !== "undefined" && window.innerWidth < 900);
 
   React.useEffect(() => {
     const handler = (e) => setCollapsed(e.detail.collapsed);
+    const onResize = () => setIsMobile(window.innerWidth < 900);
     window.addEventListener("sidebar-toggle", handler);
-    return () => window.removeEventListener("sidebar-toggle", handler);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("sidebar-toggle", handler);
+      window.removeEventListener("resize", onResize);
+    };
   }, []);
 
   if (!isAuthenticated) {
@@ -129,7 +107,8 @@ function AuthenticatedLayout() {
       <Sidebar />
       <div style={{
         flex: 1,
-        marginLeft: collapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH,
+        marginLeft: isMobile ? 0 : (collapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH),
+        minWidth: 0,
         minHeight: "100vh",
         overflowY: "auto",
         display: "flex",
@@ -146,14 +125,20 @@ function AuthenticatedLayout() {
 // ─────────────────────────────────────────────────────────────────────────────
 // PROTECTED LAYOUT — checks token for admin-only pages
 function ProtectedLayout() {
-  const isAuthenticated = localStorage.getItem("isAuthenticated") === "true";
+  const isAuthenticated = localStorage.getItem("isAuthenticated") === "true" && !!localStorage.getItem("token");
   const userRole = localStorage.getItem("userRole");
   const [collapsed, setCollapsed] = React.useState(() => localStorage.getItem("sidebarCollapsed") === "true");
+  const [isMobile, setIsMobile] = React.useState(() => typeof window !== "undefined" && window.innerWidth < 900);
 
   React.useEffect(() => {
     const handler = (e) => setCollapsed(e.detail.collapsed);
+    const onResize = () => setIsMobile(window.innerWidth < 900);
     window.addEventListener("sidebar-toggle", handler);
-    return () => window.removeEventListener("sidebar-toggle", handler);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("sidebar-toggle", handler);
+      window.removeEventListener("resize", onResize);
+    };
   }, []);
 
   if (!isAuthenticated || !["admin", "coordinator"].includes(userRole)) {
@@ -169,7 +154,8 @@ function ProtectedLayout() {
       <Sidebar />
       <div style={{
         flex: 1,
-        marginLeft: collapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH,
+        marginLeft: isMobile ? 0 : (collapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH),
+        minWidth: 0,
         minHeight: "100vh",
         overflowY: "auto",
         display: "flex",

@@ -1,9 +1,11 @@
 import React from "react";
 
 const REASON_LABELS = {
-  break_lunch: "Break / Lunch",
+  break_lunch: "Break / Lunch or outside timetable",
   teacher_busy: "Faculty already teaching",
+  faculty_unavailable: "Faculty marked unavailable",
   room_busy: "Room already booked",
+  section_busy: "Section already busy",
 };
 
 export default function AvailabilityGrid({ DAYS, PERIOD_SLOTS, availability, selectedSlots, toggleSlot }) {
@@ -12,12 +14,15 @@ export default function AvailabilityGrid({ DAYS, PERIOD_SLOTS, availability, sel
     if (!avail) return { state: "unknown", reason: "" };
     if (avail.available) return { state: "available", reason: "" };
 
-    let reason = "Section already busy";
-    if (avail.reasons.includes("break_lunch")) reason = REASON_LABELS.break_lunch;
-    else if (avail.reasons.includes("teacher_busy")) reason = REASON_LABELS.teacher_busy;
-    else if (avail.reasons.includes("room_busy")) reason = REASON_LABELS.room_busy;
+    const reasons = Array.isArray(avail.reasons) ? avail.reasons : [];
+    let reason = (Array.isArray(avail.messages) && avail.messages[0]) || "Section already busy";
+    if (reasons.includes("break_lunch")) reason = REASON_LABELS.break_lunch;
+    else if (reasons.includes("faculty_unavailable")) reason = REASON_LABELS.faculty_unavailable;
+    else if (reasons.includes("teacher_busy")) reason = REASON_LABELS.teacher_busy;
+    else if (reasons.includes("room_busy")) reason = REASON_LABELS.room_busy;
+    else if (reasons.includes("section_busy")) reason = REASON_LABELS.section_busy;
 
-    return { state: avail.reasons.includes("break_lunch") ? "break" : "blocked", reason };
+    return { state: reasons.includes("break_lunch") ? "break" : "blocked", reason };
   };
 
   return (

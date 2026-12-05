@@ -200,7 +200,17 @@ export default function AdditionalClassForm({
           </div>
           <div>
             <label style={labelSt}>Duration (slots)</label>
-            <input type="number" min="1" max="2" value={duration} onChange={(e) => setDuration(parseInt(e.target.value))} style={fieldSt} />
+            <input
+              type="number"
+              min="1"
+              max="4"
+              value={Number.isFinite(duration) ? duration : 1}
+              onChange={(e) => {
+                const parsed = parseInt(e.target.value, 10);
+                setDuration(Number.isFinite(parsed) ? Math.min(4, Math.max(1, parsed)) : 1);
+              }}
+              style={fieldSt}
+            />
           </div>
         </div>
       </div>

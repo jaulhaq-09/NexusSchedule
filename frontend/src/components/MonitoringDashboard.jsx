@@ -72,9 +72,15 @@ const MonitoringDashboard = () => {
     );
   }
 
+  const requestCount = Number(metrics?.request_count ?? 0);
+  const errorCount = Number(metrics?.error_count ?? 0);
+  const avgResponseTimeMs = Number(metrics?.avg_response_time_ms ?? 0);
+  const uptimeSeconds = Number(metrics?.uptime_seconds ?? 0);
+  const endpointMap = endpoints?.endpoints && typeof endpoints.endpoints === "object" ? endpoints.endpoints : {};
+
   // ✅ Derived, not fake — computed live from real request_count/error_count
-  const successRate = metrics.request_count > 0
-    ? (((metrics.request_count - metrics.error_count) / metrics.request_count) * 100).toFixed(1)
+  const successRate = requestCount > 0
+    ? (((requestCount - errorCount) / requestCount) * 100).toFixed(1)
     : 100;
 
   return (
@@ -108,7 +114,7 @@ const MonitoringDashboard = () => {
             Total Requests
           </div>
           <div style={{ fontSize: "30px", fontWeight: "800", color: "#818CF8", marginBottom: "4px", fontFamily: "JetBrains Mono, monospace" }}>
-            {metrics.request_count}
+            {requestCount}
           </div>
           <div style={{ fontSize: "12px", color: "#94A3B8" }}>
             API calls received
@@ -133,14 +139,14 @@ const MonitoringDashboard = () => {
             {successRate}%
           </div>
           <div style={{ fontSize: "12px", color: "#94A3B8" }}>
-            {metrics.request_count - metrics.error_count} of {metrics.request_count} succeeded
+            {requestCount - errorCount} of {requestCount} succeeded
           </div>
         </div>
 
         {/* Errors */}
         <div style={{
           background: "rgba(255,255,255,0.05)", backdropFilter: "blur(20px)",
-          border: metrics.error_count > 0 ? "1px solid rgba(239,68,68,0.3)" : "1px solid rgba(52,211,153,0.3)",
+          border: errorCount > 0 ? "1px solid rgba(239,68,68,0.3)" : "1px solid rgba(52,211,153,0.3)",
           borderRadius: "16px", padding: "20px",
           boxShadow: "0 1px 3px rgba(0,0,0,0.3)",
         }}>
@@ -150,14 +156,14 @@ const MonitoringDashboard = () => {
           <div style={{
             fontSize: "30px",
             fontWeight: "800",
-            color: metrics.error_count > 0 ? "#F87171" : "#34D399",
+            color: errorCount > 0 ? "#F87171" : "#34D399",
             marginBottom: "4px",
             fontFamily: "JetBrains Mono, monospace"
           }}>
-            {metrics.error_count}
+            {errorCount}
           </div>
           <div style={{ fontSize: "12px", color: "#94A3B8" }}>
-            {metrics.error_count === 0 ? "All systems operational" : "Errors detected"}
+            {errorCount === 0 ? "All systems operational" : "Errors detected"}
           </div>
         </div>
 
@@ -172,7 +178,7 @@ const MonitoringDashboard = () => {
             Avg Response Time
           </div>
           <div style={{ fontSize: "30px", fontWeight: "800", color: "#EAB308", marginBottom: "4px", fontFamily: "JetBrains Mono, monospace" }}>
-            {metrics.avg_response_time_ms.toFixed(2)}ms
+            {avgResponseTimeMs.toFixed(2)}ms
           </div>
           <div style={{ fontSize: "12px", color: "#94A3B8" }}>
             Average API latency
@@ -190,10 +196,10 @@ const MonitoringDashboard = () => {
             Uptime
           </div>
           <div style={{ fontSize: "30px", fontWeight: "800", color: "#A855F7", marginBottom: "4px", fontFamily: "JetBrains Mono, monospace" }}>
-            {Math.floor(metrics.uptime_seconds / 60)}m
+            {Math.floor(uptimeSeconds / 60)}m
           </div>
           <div style={{ fontSize: "12px", color: "#94A3B8" }}>
-            {Math.floor(metrics.uptime_seconds)}s elapsed
+            {Math.floor(uptimeSeconds)}s elapsed
           </div>
         </div>
       </div>
@@ -237,9 +243,9 @@ const MonitoringDashboard = () => {
               </tr>
             </thead>
             <tbody>
-              {endpoints && Object.entries(endpoints.endpoints).length > 0 ? (
-                Object.entries(endpoints.endpoints)
-                  .sort((a, b) => b[1].count - a[1].count)
+              {Object.entries(endpointMap).length > 0 ? (
+                Object.entries(endpointMap)
+                  .sort((a, b) => (b[1]?.count || 0) - (a[1]?.count || 0))
                   .map(([path, stats], idx) => (
                     <tr 
                       key={path} 

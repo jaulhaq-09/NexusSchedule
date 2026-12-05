@@ -98,6 +98,10 @@ def set_assignment(
     if not in_scope(me, sec.department_id, sec.cluster, sec.workspace_id):
         raise HTTPException(403, "This section is outside your department/cluster")
 
+    expected_parity = "odd" if (sec.semester % 2 == 1) else "even"
+    if data.parity != expected_parity:
+        raise HTTPException(400, f"Section {sec.section_name} (semester {sec.semester}) belongs to '{expected_parity}' parity, not '{data.parity}'")
+
     subject = (data.subject_name or "").strip()
     if not subject:
         raise HTTPException(400, "subject_name is required")
@@ -107,21 +111,34 @@ def set_assignment(
         raise HTTPException(400, "hours_per_week must be positive")
     lock_workspace_resource(db, 741927, me.workspace_id)
 
-    subject_exists = db.query(Subject.id).filter(
-        Subject.workspace_id == me.workspace_id,
-        func.lower(func.trim(Subject.subject_name)) == subject.casefold(),
-        or_(Subject.department_id == sec.department_id, Subject.department_id.is_(None)),
-        or_(Subject.cluster == sec.cluster, Subject.cluster.is_(None)),
-        or_(Subject.semester.is_(None), Subject.semester == sec.semester),
-    ).first()
-    lab_exists = db.query(Lab.id).filter(
-        Lab.workspace_id == me.workspace_id,
-        func.lower(func.trim(Lab.lab_name)) == subject.casefold(),
-        or_(Lab.department_id == sec.department_id, Lab.department_id.is_(None)),
-        or_(Lab.cluster == sec.cluster, Lab.cluster.is_(None)),
-    ).first()
-    if not subject_exists and not lab_exists:
-        raise HTTPException(400, "Subject or lab is not available to this department and semester")
+    if data.kind == "theory":
+        subject_exists = db.query(Subject.id).filter(
+            Subject.workspace_id == me.workspace_id,
+            func.lower(func.trim(Subject.subject_name)) == subject.casefold(),
+            func.upper(func.coalesce(Subject.subject_type, "THEORY")) == "THEORY",
+            or_(Subject.department_id == sec.department_id, Subject.department_id.is_(None)),
+            or_(Subject.cluster == sec.cluster, Subject.cluster.is_(None)),
+            or_(Subject.semester.is_(None), Subject.semester == sec.semester),
+        ).first()
+        if not subject_exists:
+            raise HTTPException(400, "Theory subject is not available to this department and semester")
+    else:
+        lab_exists = db.query(Lab.id).filter(
+            Lab.workspace_id == me.workspace_id,
+            func.lower(func.trim(Lab.lab_name)) == subject.casefold(),
+            or_(Lab.department_id == sec.department_id, Lab.department_id.is_(None)),
+            or_(Lab.cluster == sec.cluster, Lab.cluster.is_(None)),
+        ).first()
+        lab_subject_exists = db.query(Subject.id).filter(
+            Subject.workspace_id == me.workspace_id,
+            func.lower(func.trim(Subject.subject_name)) == subject.casefold(),
+            func.upper(Subject.subject_type) == "LAB",
+            or_(Subject.department_id == sec.department_id, Subject.department_id.is_(None)),
+            or_(Subject.cluster == sec.cluster, Subject.cluster.is_(None)),
+            or_(Subject.semester.is_(None), Subject.semester == sec.semester),
+        ).first()
+        if not lab_exists and not lab_subject_exists:
+            raise HTTPException(400, "Lab is not available to this department and semester")
 
     row = db.query(TeachingAssignment).filter(
         TeachingAssignment.workspace_id == me.workspace_id,

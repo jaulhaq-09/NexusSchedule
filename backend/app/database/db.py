@@ -4,8 +4,11 @@ PostgreSQL setup for production
 """
 
 import os
+from pathlib import Path
 from urllib.parse import quote_plus
 from dotenv import load_dotenv
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 load_dotenv()
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.ext.declarative import declarative_base

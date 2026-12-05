@@ -1,10 +1,13 @@
 """Server-side timetable normalization and collision validation."""
 
 import json
+import logging
 import re
 
 from fastapi import HTTPException
 from sqlalchemy import text, or_, func
+
+logger = logging.getLogger(__name__)
 
 from app.models.additional_class import AdditionalClass
 from app.models.faculty import Faculty
@@ -19,10 +22,12 @@ from app.models.faculty_availability import FacultyAvailability
 
 def lock_workspace_schedule(db, workspace_id: int) -> None:
     """Serialize schedule writes so concurrent requests cannot both pass validation."""
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(:namespace, :workspace_id)"),
-        {"namespace": 741921, "workspace_id": int(workspace_id)},
-    )
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(:namespace, :workspace_id)"),
+            {"namespace": 741921, "workspace_id": int(workspace_id)},
+        )
 
 
 def validate_room_capacity(db, workspace_id, room_id, total_students):
@@ -124,7 +129,8 @@ def _interval(db, workspace_id, day, period_text, span):
     config = db.query(InstitutionConfig).filter(
         InstitutionConfig.workspace_id == workspace_id
     ).first()
-    if not config or day not in (config.working_days or []):
+    working_days_map = {str(d).strip().casefold(): str(d).strip() for d in (config.working_days or [])} if config else {}
+    if not config or str(day).strip().casefold() not in working_days_map:
         raise ValueError(f"{day} is not a configured working day")
     periods = _periods(db, workspace_id)
     start, stated_end = _split_time(period_text)
@@ -262,7 +268,7 @@ def normalize_entries(db, workspace_id: int, default_room_id, entries, section=N
     eff_dept_id = section.department_id if section is not None else preferred_dept_id
     eff_cluster = section.cluster if section is not None else preferred_cluster
     try:
-        for original in entries:
+        for entry_index, original in enumerate(entries):
             if not isinstance(original, dict):
                 raise ValueError("Timetable entries must be objects")
             entry = dict(original)
@@ -351,6 +357,8 @@ def normalize_entries(db, workspace_id: int, default_room_id, entries, section=N
                     "end": end,
                     "faculty_ids": ids,
                     "room_id": room_id,
+                    "entry_index": entry_index,
+                    "subject": subject_name,
                 })
             if entry.get("isBatchSplit"):
                 entry["batchA"], entry["batchB"] = entry_units
@@ -363,11 +371,16 @@ def normalize_entries(db, workspace_id: int, default_room_id, entries, section=N
 
     for i, left in enumerate(section_occupancy):
         for right in section_occupancy[i + 1:]:
-            if left["day"] == right["day"] and left["start"] < right["end"] and right["start"] < left["end"]:
+            if left["day"].strip().casefold() == right["day"].strip().casefold() and left["start"] < right["end"] and right["start"] < left["end"]:
                 raise HTTPException(409, f"Section has overlapping classes on {left['day']}")
     for i, left in enumerate(reservations):
         for right in reservations[i + 1:]:
             if not _overlap(left, right):
+                continue
+            if (
+                left.get("entry_index") == right.get("entry_index")
+                and str(left.get("subject") or "").casefold() == str(right.get("subject") or "").casefold()
+            ):
                 continue
             shared_faculty = set(left["faculty_ids"]) & set(right["faculty_ids"])
             if shared_faculty:
@@ -382,14 +395,19 @@ def _saved_reservations(db, workspace_id, rows):
     for row in rows:
         try:
             entries = json.loads(row.timetable_data) if isinstance(row.timetable_data, str) else row.timetable_data
-        except Exception:
-            raise HTTPException(409, f"Saved timetable {row.id} cannot be parsed; repair it before scheduling")
+        except Exception as exc:
+            logger.warning("Skipping unparseable saved timetable %s during cross-schedule check: %s", row.id, exc)
+            continue
         if not entries:
             continue
-        _, reservations = normalize_entries(
-            db, workspace_id, row.room_id, entries, allow_unassigned=True,
-            preferred_dept_id=row.department_id, preferred_cluster=row.cluster,
-        )
+        try:
+            _, reservations = normalize_entries(
+                db, workspace_id, row.room_id, entries, allow_unassigned=True,
+                preferred_dept_id=row.department_id, preferred_cluster=row.cluster,
+            )
+        except HTTPException as exc:
+            logger.warning("Skipping legacy/invalid saved timetable %s during cross-schedule check: %s", row.id, exc.detail)
+            continue
         for item in reservations:
             result.append({**item, "section_id": row.section_id, "source": "saved timetable"})
     return result
@@ -414,7 +432,8 @@ def _additional_reservations(db, workspace_id, academic_year, semester=None):
         try:
             start, end = _interval(db, workspace_id, row.day, row.time, row.duration_slots or 1)
         except ValueError as exc:
-            raise HTTPException(409, f"Additional class {row.id} has an invalid time: {exc}")
+            logger.warning("Skipping legacy/invalid additional class %s during cross-schedule check: %s", row.id, exc)
+            continue
         result.append({
             "day": row.day,
             "start": start,
@@ -428,31 +447,53 @@ def _additional_reservations(db, workspace_id, academic_year, semester=None):
 
 
 def _overlap(left, right):
-    return left["day"] == right["day"] and left["start"] < right["end"] and right["start"] < left["end"]
+    return (
+        str(left["day"]).strip().casefold() == str(right["day"]).strip().casefold()
+        and left["start"] < right["end"]
+        and right["start"] < left["end"]
+    )
 
 
-def validate_faculty_availability(db, workspace_id, reservations):
-    """Reject newly scheduled classes inside explicit unavailable windows."""
+def _find_unavailable_faculty(db, workspace_id, reservations):
+    relevant_faculty_ids = sorted({
+        fid for res in reservations for fid in (res.get("faculty_ids") or []) if fid is not None
+    })
+    if not relevant_faculty_ids:
+        return []
     unavailable = db.query(FacultyAvailability).filter(
         FacultyAvailability.workspace_id == workspace_id,
         FacultyAvailability.available.is_(False),
+        FacultyAvailability.faculty_id.in_(relevant_faculty_ids),
     ).all()
+    hits = []
     for slot in unavailable:
         try:
             start, end = normalize_availability_window(db, workspace_id, slot.start_time, slot.end_time)
         except (TypeError, ValueError) as exc:
-            raise HTTPException(409, f"Faculty availability record {slot.id} has an invalid time: {exc}")
+            logger.warning("Skipping invalid availability record %s: %s", slot.id, exc)
+            continue
         if end <= start:
-            raise HTTPException(409, f"Faculty availability record {slot.id} has an invalid time range")
+            logger.warning("Skipping inverted availability record %s", slot.id)
+            continue
         for reservation in reservations:
             if slot.faculty_id not in reservation["faculty_ids"]:
                 continue
-            if slot.day.casefold() == reservation["day"].casefold() and start < reservation["end"] and reservation["start"] < end:
-                raise HTTPException(409, f"Faculty ID {slot.faculty_id} is marked unavailable on {reservation['day']}")
+            if slot.day.strip().casefold() == reservation["day"].strip().casefold() and start < reservation["end"] and reservation["start"] < end:
+                hits.append((slot.faculty_id, reservation["day"]))
+    return hits
 
 
-def _find_conflicts(new_items, existing_items, section_id=None):
-    conflicts = []
+def validate_faculty_availability(db, workspace_id, reservations):
+    """Reject newly scheduled classes inside explicit unavailable windows."""
+    hits = _find_unavailable_faculty(db, workspace_id, reservations)
+    if hits:
+        fid, day = hits[0]
+        raise HTTPException(409, f"Faculty ID {fid} is marked unavailable on {day}")
+
+
+def _find_conflicts_detailed(new_items, existing_items, section_id=None):
+    messages = []
+    codes = []
     for new in new_items:
         for old in existing_items:
             if not _overlap(new, old):
@@ -465,13 +506,21 @@ def _find_conflicts(new_items, existing_items, section_id=None):
                 old_sections.add(old["section_id"])
             shared_sections = candidate_sections & old_sections
             if shared_sections:
-                conflicts.append(f"Section {min(shared_sections)} conflicts with an {old['source']} on {new['day']}")
+                messages.append(f"Section {min(shared_sections)} conflicts with an {old['source']} on {new['day']}")
+                codes.append("section_busy")
             shared_faculty = set(new.get("faculty_ids", [])) & set(old.get("faculty_ids", []))
             if shared_faculty:
-                conflicts.append(f"Faculty ID {min(shared_faculty)} is already booked on {new['day']}")
+                messages.append(f"Faculty ID {min(shared_faculty)} is already booked on {new['day']}")
+                codes.append("teacher_busy")
             if new.get("room_id") is not None and new.get("room_id") == old.get("room_id"):
-                conflicts.append(f"Room ID {new['room_id']} is already booked on {new['day']}")
-    return sorted(set(conflicts))
+                messages.append(f"Room ID {new['room_id']} is already booked on {new['day']}")
+                codes.append("room_busy")
+    return sorted(set(messages)), sorted(set(codes))
+
+
+def _find_conflicts(new_items, existing_items, section_id=None):
+    messages, _ = _find_conflicts_detailed(new_items, existing_items, section_id=section_id)
+    return messages
 
 
 def validate_section_timetable(db, user, section: Section, room_id, entries, academic_year, semester):
@@ -513,6 +562,66 @@ def validate_section_timetable(db, user, section: Section, room_id, entries, aca
     return normalized
 
 
+def _existing_schedule_reservations(db, workspace_id, academic_year, semester=None, section_ids=None):
+    existing = _additional_reservations(db, workspace_id, academic_year, semester)
+    saved_rows = db.query(SavedTimetable).filter(
+        SavedTimetable.workspace_id == workspace_id,
+        SavedTimetable.is_archived.isnot(True),
+        SavedTimetable.section_id.isnot(None),
+    ).all()
+    active = {}
+    for row in sorted(saved_rows, key=lambda item: item.id, reverse=True):
+        if row.academic_year and academic_year and row.academic_year != academic_year:
+            continue
+        if semester is not None and row.semester is not None and row.semester % 2 != semester % 2:
+            continue
+        active.setdefault(row.section_id, row)
+    existing.extend(_saved_reservations(db, workspace_id, list(active.values())))
+    sec_set = set(section_ids or [])
+    for item in existing:
+        if item.get("section_id") in sec_set:
+            item.setdefault("section_ids", set()).add(item["section_id"])
+    return existing
+
+
+def check_additional_class_slot_grid(
+    db,
+    workspace_id,
+    academic_year,
+    section_ids,
+    faculty_id,
+    room_id,
+    day,
+    period,
+    duration,
+    semester=None,
+    precomputed_existing=None,
+):
+    """Evaluate one grid slot for /check-availability without throwing 422/409 on invalid/unavailable windows."""
+    try:
+        start, end = _interval(db, workspace_id, day, period, duration)
+    except ValueError as exc:
+        return {"available": False, "reasons": ["break_lunch"], "messages": [str(exc)]}
+
+    candidate = [{
+        "day": day,
+        "start": start,
+        "end": end,
+        "faculty_ids": [faculty_id],
+        "room_id": room_id,
+        "section_ids": set(section_ids or []),
+    }]
+    existing = precomputed_existing if precomputed_existing is not None else _existing_schedule_reservations(
+        db, workspace_id, academic_year, semester, section_ids
+    )
+    messages, codes = _find_conflicts_detailed(candidate, existing)
+    unavailable_hits = _find_unavailable_faculty(db, workspace_id, candidate)
+    if unavailable_hits:
+        codes = sorted(set(codes) | {"faculty_unavailable"})
+        messages = sorted(set(messages) | {f"Faculty ID {unavailable_hits[0][0]} is marked unavailable on {unavailable_hits[0][1]}"})
+    return {"available": not codes, "reasons": codes, "messages": messages}
+
+
 def validate_additional_class(db, workspace_id, academic_year, section_ids, faculty_id, room_id, day, period, duration, semester=None):
     try:
         start, end = _interval(db, workspace_id, day, period, duration)
@@ -542,23 +651,7 @@ def validate_additional_class(db, workspace_id, academic_year, section_ids, facu
         "section_ids": set(section_ids or []),
     }]
     validate_faculty_availability(db, workspace_id, candidate)
-    existing = _additional_reservations(db, workspace_id, academic_year, semester)
-    saved_rows = db.query(SavedTimetable).filter(
-        SavedTimetable.workspace_id == workspace_id,
-        SavedTimetable.is_archived.isnot(True),
-        SavedTimetable.section_id.isnot(None),
-    ).all()
-    active = {}
-    for row in sorted(saved_rows, key=lambda item: item.id, reverse=True):
-        if row.academic_year and academic_year and row.academic_year != academic_year:
-            continue
-        if semester is not None and row.semester is not None and row.semester % 2 != semester % 2:
-            continue
-        active.setdefault(row.section_id, row)
-    existing.extend(_saved_reservations(db, workspace_id, list(active.values())))
-    for item in existing:
-        if item.get("section_id") in set(section_ids or []):
-            item.setdefault("section_ids", set()).add(item["section_id"])
+    existing = _existing_schedule_reservations(db, workspace_id, academic_year, semester, section_ids)
     conflicts = _find_conflicts(candidate, existing)
     conflicts = sorted(set(conflicts))
     return {"available": not conflicts, "reasons": conflicts}

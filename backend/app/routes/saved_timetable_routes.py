@@ -239,6 +239,20 @@ def search_timetables(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/{id}")
+def get_saved(id: int, db: Session = Depends(get_db), _u: User = Depends(get_current_user)):
+    """Get a specific saved timetable."""
+    row = db.query(SavedTimetable).filter(
+        SavedTimetable.id == id,
+        SavedTimetable.workspace_id == _u.workspace_id,
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Timetable not found")
+    if not in_scope(_u, row.department_id, row.cluster, row.workspace_id):
+        raise HTTPException(status_code=403, detail="Outside your department/cluster")
+    return _serialize(row)
+
+
 @router.get("/busy-slots")
 def busy_slots(
     academic_year: str,

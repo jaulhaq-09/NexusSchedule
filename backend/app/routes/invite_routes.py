@@ -182,11 +182,19 @@ def invite_user(data: InviteIn, db: Session = Depends(get_db), _a: User = Depend
             faculty_id = faculty.id
         else:
             from sqlalchemy import func
-            email_match = db.query(Faculty).filter(
+            email_matches = db.query(Faculty).filter(
                 Faculty.workspace_id == _a.workspace_id,
                 func.lower(func.trim(Faculty.email)) == email,
-            ).first()
-            candidate = email_match
+            ).all()
+            scoped_email_matches = [
+                f for f in email_matches
+                if f.department_id in (None, department_id) and f.cluster in (None, cluster)
+            ]
+            exact_email_match = next(
+                (f for f in scoped_email_matches if f.department_id == department_id and f.cluster == cluster),
+                None,
+            )
+            candidate = exact_email_match or (scoped_email_matches[0] if len(scoped_email_matches) == 1 else None)
             if not candidate:
                 name_matches = db.query(Faculty).filter(
                     Faculty.workspace_id == _a.workspace_id,
@@ -219,9 +227,7 @@ def invite_user(data: InviteIn, db: Session = Depends(get_db), _a: User = Depend
     subject, body = _credentials_email(user, temp_pw)
     sent, err = _send_brevo(user.email, user.name, subject, body)
 
-    out = {"user": _user_out(user), "email_sent": sent, "email_error": err}
-    if not sent:
-        out["temp_password"] = temp_pw  # shown once so the admin can share it manually
+    out = {"user": _user_out(user), "email_sent": sent, "email_error": err, "temp_password": temp_pw}
     return out
 
 
@@ -234,6 +240,7 @@ def resend_credentials(user_id: int, db: Session = Depends(get_db), _a: User = D
     temp_pw = _temp_password()
     user.set_password(temp_pw)
     user.must_change_password = True
+    user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
     db.commit()
 
     try:
@@ -246,7 +253,5 @@ def resend_credentials(user_id: int, db: Session = Depends(get_db), _a: User = D
     subject, body = _credentials_email(user, temp_pw, reissued=True)
     sent, err = _send_brevo(user.email, user.name, subject, body)
 
-    out = {"email_sent": sent, "email_error": err}
-    if not sent:
-        out["temp_password"] = temp_pw
+    out = {"email_sent": sent, "email_error": err, "temp_password": temp_pw}
     return out

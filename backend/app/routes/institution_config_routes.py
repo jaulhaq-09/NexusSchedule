@@ -2,7 +2,8 @@
 Institution Configuration Routes
 Manages timetable structure template
 """
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File
+from typing import Any
 import shutil
 import os
 from pathlib import Path
@@ -213,13 +214,18 @@ def update_config(
     config.cluster_enabled = config_data.cluster_enabled
     config.cluster_count = config_data.cluster_count
 
-    # Update branding fields
-    if config_data.institution_name:
-        config.institution_name = config_data.institution_name
-    if config_data.institution_address:
-        config.institution_address = config_data.institution_address
-    if config_data.department_name:
-        config.department_name = config_data.department_name
+    # Update branding fields (allow explicit clearing via null or empty string)
+    provided_fields = getattr(config_data, "model_fields_set", None)
+    if provided_fields is None:
+        provided_fields = getattr(config_data, "__fields_set__", set())
+    if "institution_name" in provided_fields:
+        config.institution_name = (config_data.institution_name or "").strip() or None
+    if "institution_address" in provided_fields:
+        config.institution_address = (config_data.institution_address or "").strip() or None
+    if "department_name" in provided_fields:
+        config.department_name = (config_data.department_name or "").strip() or None
+    if "logo_url" in provided_fields:
+        config.logo_url = (config_data.logo_url or "").strip() or None
 
     try:
         db.flush()
@@ -238,7 +244,6 @@ def update_config(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @router.post("/apply-structure")
-@router.post("apply-structure")  # 🔥 Handle both /apply-structure and apply-structure
 def apply_structure(
     db: Session = Depends(get_db),
     workspace: Workspace = Depends(get_active_workspace),
@@ -293,7 +298,6 @@ def apply_structure(
 
 
 @router.post("/reset")
-@router.post("reset")  # 🔥 Handle both
 def reset_to_default(
     db: Session = Depends(get_db),
     workspace: Workspace = Depends(get_active_workspace),
@@ -338,17 +342,22 @@ def reset_to_default(
 
 
 @router.post("/validate-template")
-@router.post("validate-template")  # 🔥 Handle both
-def validate_template(slots: list, _admin: User = Depends(require_admin)):
+def validate_template(payload: Any = Body(...), _admin: User = Depends(require_admin)):
     """Validate slot template before saving"""
+    if isinstance(payload, dict):
+        slots = payload.get("slot_template") if "slot_template" in payload else payload.get("slots", [])
+    else:
+        slots = payload
+    if not isinstance(slots, list):
+        slots = [slots]
     errors, _ = _validate_slot_template(slots)
 
     return {
         "valid": len(errors) == 0,
         "errors": errors,
         "slot_count": len(slots),
-        "period_count": len([s for s in slots if s.get("slot_type") == "PERIOD"]),
-        "break_count": len([s for s in slots if s.get("slot_type") in ["BREAK", "LUNCH"]])
+        "period_count": len([s for s in slots if isinstance(s, dict) and s.get("slot_type") == "PERIOD"]),
+        "break_count": len([s for s in slots if isinstance(s, dict) and s.get("slot_type") in ["BREAK", "LUNCH"]])
     }
 
 
@@ -356,8 +365,12 @@ def validate_template(slots: list, _admin: User = Depends(require_admin)):
 # FILE UPLOAD ROUTES  — admin only
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_ALLOWED_LOGO_MIME = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+_ALLOWED_LOGO_EXTS = {"png", "jpg", "jpeg", "webp"}
+_MAX_LOGO_BYTES = 2 * 1024 * 1024
+
+
 @router.post("/upload-logo")
-@router.post("upload-logo")  # 🔥 Handle both
 async def upload_logo(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -367,21 +380,40 @@ async def upload_logo(
     """Upload institution logo"""
 
     try:
-        # Validate file type
-        if not file.content_type.startswith("image/"):
-            raise HTTPException(400, "Only image files allowed")
+        content_type = (file.content_type or "").lower().split(";")[0].strip()
+        if content_type == "image/svg+xml" or content_type not in _ALLOWED_LOGO_MIME:
+            raise HTTPException(400, "Only PNG, JPG, JPEG, or WEBP image files are allowed")
+
+        raw_name = Path(file.filename or "").name
+        file_ext = raw_name.rsplit(".", 1)[-1].lower() if "." in raw_name else ""
+        if file_ext not in _ALLOWED_LOGO_EXTS:
+            ext_map = {"image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg", "image/webp": "webp"}
+            file_ext = ext_map.get(content_type, "")
+        if file_ext not in _ALLOWED_LOGO_EXTS:
+            raise HTTPException(400, "Unsupported logo file extension; allowed: png, jpg, jpeg, webp")
+
+        raw_bytes = await file.read(_MAX_LOGO_BYTES + 1)
+        if not raw_bytes:
+            raise HTTPException(400, "Logo file is empty")
+        if len(raw_bytes) > _MAX_LOGO_BYTES:
+            raise HTTPException(413, "Logo file too large (max 2 MB)")
 
         # Create logos directory if it doesn't exist
         logo_dir = Path("static/logos")
         logo_dir.mkdir(parents=True, exist_ok=True)
 
-        # Save file
-        file_ext = file.filename.split(".")[-1]
+        # Clean up previous logo files for this workspace
+        for old in logo_dir.glob(f"logo_{workspace.id}.*"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
         filename = f"logo_{workspace.id}.{file_ext}"
         filepath = logo_dir / filename
 
         with open(filepath, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+            buffer.write(raw_bytes)
 
         # Update config
         config = get_or_create_config(db, workspace.id)

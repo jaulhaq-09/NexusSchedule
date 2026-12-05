@@ -6,6 +6,16 @@ const PALETTE = [
   "#A78BFA", "#FB7185", "#34D399", "#FBBF24", "#60A5FA",
 ];
 const labSelectionKey = lab => String(lab?.id ?? `legacy:${lab?.department_id ?? "shared"}:${lab?.name}`);
+const ordinalSem = (n) => {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return `${n}th`;
+  const mod100 = v % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${v}th`;
+  if (v % 10 === 1) return `${v}st`;
+  if (v % 10 === 2) return `${v}nd`;
+  if (v % 10 === 3) return `${v}rd`;
+  return `${v}th`;
+};
 
 const TimetableGrid = forwardRef(function TimetableGrid({
   DAYS, SLOTS, grid, data, editCell, setEditCell, cellInput, setCellInput, saveEdit,
@@ -53,7 +63,7 @@ const TimetableGrid = forwardRef(function TimetableGrid({
               <div style={{ fontSize: "12px", fontWeight: "700", color: "#000", marginBottom: "4px" }}>{departmentName.toUpperCase()}</div>
             )}
             <div style={{ fontSize: "12px", fontWeight: "700", color: "#000" }}>
-              {selSection?.semester ? `${selSection.semester}th ` : ""}Semester B.E Timetable for the Academic Year {hdr.academicYear || "—"}{semesterParity && ` (${semesterParity})`}
+              {selSection?.semester ? `${ordinalSem(selSection.semester)} ` : ""}Semester B.E Timetable for the Academic Year {hdr.academicYear || "—"}{semesterParity && ` (${semesterParity})`}
             </div>
           </div>
         </div>
@@ -62,7 +72,7 @@ const TimetableGrid = forwardRef(function TimetableGrid({
         <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: "0", border: "1px solid #000", marginBottom: "14px" }}>
           <div style={{ padding: "8px 12px", borderRight: "1px solid #000" }}>
             <div style={{ fontSize: "9px", fontWeight: "700", color: "#000", marginBottom: "3px" }}>Semester/Section:</div>
-            <div style={{ fontSize: "12px", fontWeight: "700", color: "#000" }}>{selSection ? `${selSection.semester}th ${selSection.section_name}` : "—"}</div>
+            <div style={{ fontSize: "12px", fontWeight: "700", color: "#000" }}>{selSection ? `${ordinalSem(selSection.semester)} ${selSection.section_name}` : "—"}</div>
           </div>
           <div style={{ padding: "8px 12px", borderRight: "1px solid #000", display: "flex", alignItems: "center", justifyContent: "center" }}>
             <div style={{ fontSize: "11px", fontWeight: "700", color: "#000" }}>Division-{clusterVal}</div>
@@ -87,14 +97,15 @@ const TimetableGrid = forwardRef(function TimetableGrid({
             <tr>
               <th style={{ background: "#1e293b", color: "#fff", fontSize: "11px", fontWeight: "700", padding: "10px 8px", border: "1px solid #1e293b", textAlign: "center", letterSpacing: "1px", width: "70px" }}>DAY</th>
               {(() => {
-                const romans = ["I", "II", "10.20-10.40", "III", "IV", "12.30-1.25", "V", "VI", "VII"];
-                let romanIdx = 0;
+                const defaultRomans = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+                let pIdx = 0;
                 return SLOTS.map((s, i) => {
                   if (s.type === "break") {
-                    const label = romans[romanIdx] || s.label; romanIdx++;
+                    const label = s.label || s.time || "Break";
                     return <th key={i} style={{ background: "#e8e8e8", color: "#555", fontSize: "9px", padding: "6px 2px", border: "1px solid #000", fontWeight: "700", fontStyle: "italic", textAlign: "center", width: "36px" }}>{label}<br /><span style={{ fontSize: "7px" }}>{s.time}</span></th>;
                   } else {
-                    const label = romans[romanIdx] || ""; romanIdx++;
+                    const label = s.label || defaultRomans[pIdx] || `P${pIdx + 1}`;
+                    pIdx++;
                     return <th key={i} style={{ background: "#1e293b", color: "#fff", fontSize: "10px", padding: "8px 2px", border: "1px solid #1e293b", fontWeight: "700", textAlign: "center", whiteSpace: "nowrap" }}>{label}<br /><span style={{ fontSize: "7px" }}>{s.time}</span></th>;
                   }
                 });

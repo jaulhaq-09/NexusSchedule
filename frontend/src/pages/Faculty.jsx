@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useState, useRef } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import API from "../services/api";
 import OCRTableUpload from "../components/OCRTableUpload";
 import QuickReset from "../components/QuickReset";
@@ -49,14 +49,21 @@ const injectFonts = () => {
 export default function Faculty() {
   injectFonts();
   useScrollToTop();
+  const navigate = useNavigate();
 
   const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
   const role = me.role || localStorage.getItem("userRole");
   const isAdmin = role === "admin";
   const isCoordinator = role === "coordinator";
   const canManage = isAdmin || isCoordinator;
-  const canEditFaculty = f => isAdmin || (isCoordinator && f.department_id != null && String(f.department_id) === String(me.department_id) && Number(f.cluster ?? 1) === Number(me.cluster ?? 1));
-  const [stage, setStage] = useState("confirm");
+  const canEditFaculty = f => isAdmin || (
+    isCoordinator &&
+    f.department_id != null &&
+    String(f.department_id) === String(me.department_id) &&
+    f.cluster != null &&
+    Number(f.cluster) === Number(me.cluster)
+  );
+  const [clusterVersion, setClusterVersion] = useState(0);
   const [faculty, setFaculty] = useState([]);
   const [search, setSearch] = useState("");
   const [filterDept, setFilterDept] = useState("");
@@ -226,6 +233,7 @@ export default function Faculty() {
       toast$("✓ Updated");
     } catch (err) {
       toast$(err.response?.data?.detail || "Update failed", "error");
+      setClusterVersion(v => v + 1);
     }
   };
 
@@ -670,8 +678,8 @@ export default function Faculty() {
 
                     {/* Cluster */}
                     <td style={{ padding: "10px 14px" }}>
-                      <input disabled={!isAdmin} type="number" min="1" key={`${f.id}-${f.cluster}`} defaultValue={f.cluster ?? ""}
-                        onBlur={e => { const v = Number(e.target.value); if (v >= 1 && v !== f.cluster) patchFaculty(f.id, { cluster: v }); }}
+                      <input disabled={!isAdmin} type="number" min="1" key={`${f.id}-${f.cluster}-${clusterVersion}`} defaultValue={f.cluster ?? ""}
+                        onBlur={e => { const v = Number(e.target.value); if (v >= 1 && v !== f.cluster) patchFaculty(f.id, { cluster: v }); else if (e.target.value.trim() === "" && f.cluster != null) setClusterVersion(x => x + 1); }}
                         style={{ ...inputSt, width: "70px", padding: "5px 8px" }} />
                     </td>
 
@@ -725,6 +733,7 @@ export default function Faculty() {
       {showReset && (
         <QuickReset
           target="faculty"
+          onClose={() => setShowReset(false)}
           onComplete={() => {
             setShowReset(false);
             load();
@@ -741,7 +750,7 @@ export default function Faculty() {
       }}>
         <button
           className="fac-btn"
-          onClick={() => window.location.href = '/structure'}
+          onClick={() => navigate('/structure')}
           title="Previous: Structure"
           style={{
             width: '38px',
@@ -765,7 +774,7 @@ export default function Faculty() {
 
         <button
           className="fac-btn"
-          onClick={() => window.location.href = '/subjects'}
+          onClick={() => navigate('/subjects')}
           title="Next: Subjects"
           style={{
             width: '38px',

@@ -4,9 +4,12 @@ Removed SQLite fallback - uses PostgreSQL only
 """
 
 import os
+from pathlib import Path
 from urllib.parse import quote_plus
 from dotenv import load_dotenv
 
+load_dotenv(Path(__file__).resolve().parents[0] / ".env")
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 load_dotenv()
 
 # ── Database ──────────────────────────────────────────────────

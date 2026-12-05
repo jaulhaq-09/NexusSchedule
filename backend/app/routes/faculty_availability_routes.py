@@ -79,10 +79,11 @@ def set_availability(
     config = db.query(InstitutionConfig).filter(
         InstitutionConfig.workspace_id == me.workspace_id
     ).first()
-    working_days = {day.casefold() for day in (config.working_days or [])} if config else set()
+    working_days_map = {day.casefold(): day for day in (config.working_days or [])} if config else {}
     normalized = []
     for slot in data.slots:
-        if slot.day.casefold() not in working_days:
+        canon_day = working_days_map.get(slot.day.strip().casefold())
+        if not canon_day:
             raise HTTPException(400, f"{slot.day} is not a configured working day")
         try:
             start, end = normalize_availability_window(db, me.workspace_id, slot.start_time, slot.end_time)
@@ -90,7 +91,16 @@ def set_availability(
             raise HTTPException(400, f"Invalid availability time: {exc}")
         if end <= start:
             raise HTTPException(400, "Availability end time must be after its start time")
-        normalized.append({"day": slot.day, "start": start, "end": end, "available": slot.available})
+        norm_start = f"{start // 60:02d}:{start % 60:02d}"
+        norm_end = f"{end // 60:02d}:{end % 60:02d}"
+        normalized.append({
+            "day": canon_day,
+            "start": start,
+            "end": end,
+            "start_time": norm_start,
+            "end_time": norm_end,
+            "available": slot.available,
+        })
     for i, left in enumerate(normalized):
         for right in normalized[i + 1:]:
             if left["day"].casefold() == right["day"].casefold() and left["start"] < right["end"] and right["start"] < left["end"]:
@@ -121,25 +131,26 @@ def set_availability(
         FacultyAvailability.faculty_id == faculty_id
     ).delete()
 
-    # Insert new slots
-    for slot in data.slots:
+    # Insert new slots (persisting normalized day and HH:MM times)
+    for slot in normalized:
         row = FacultyAvailability(
             workspace_id=me.workspace_id,
             faculty_id = faculty_id,
-            day        = slot.day,
-            start_time = slot.start_time,
-            end_time   = slot.end_time,
-            available  = slot.available,
+            day        = slot["day"],
+            start_time = slot["start_time"],
+            end_time   = slot["end_time"],
+            available  = slot["available"],
         )
         db.add(row)
 
     db.commit()
-    return {"message": "Availability updated", "slots": len(data.slots)}
+    return {"message": "Availability updated", "slots": len(normalized)}
 
 
 @router.delete("/faculty/{faculty_id}/availability")
 def delete_availability(faculty_id: int, db: Session = Depends(get_db), me: User = Depends(require_editor)):
     _faculty_for_user(db, faculty_id, me, write=True)
+    lock_workspace_schedule(db, me.workspace_id)
     db.query(FacultyAvailability).filter(
         FacultyAvailability.workspace_id == me.workspace_id,
         FacultyAvailability.faculty_id == faculty_id

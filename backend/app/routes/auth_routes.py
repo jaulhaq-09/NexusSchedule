@@ -5,7 +5,7 @@ NO prefix here — prefix="/auth" is set in main.py.
 Final URLs:  POST /auth/login  |  GET /auth/me
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
@@ -46,6 +46,7 @@ from app.models.faculty import Faculty
 from app.models.saved_timetable import SavedTimetable
 from app.models.section import Section
 from app.models.department import Department
+from app.models.audit_log import AuditLog
 from app.schemas.user import UserCreate, UserLogin, UserOut
 from app.config import SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
 from pydantic import BaseModel
@@ -94,14 +95,29 @@ class LoginRequest(BaseModel):
     password: str
 
 
-def _make_token(email: str) -> str:
+def _validate_password(password: str, min_len: int = 8) -> str:
+    pw = password or ""
+    if len(pw) < min_len:
+        raise HTTPException(400, f"Password must be at least {min_len} characters")
+    if len(pw.encode("utf-8")) > 72:
+        raise HTTPException(400, "Password must be at most 72 bytes")
+    return pw
+
+
+def _make_token(user: User) -> str:
     return _jwt_encode({
-        "sub": email,
+        "sub": user.email,
+        "tv": int(getattr(user, "token_version", 0) or 0),
         "exp": datetime.utcnow() + timedelta(minutes=_EXP_MIN),
     })
 
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+def get_current_user(
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+    requested_workspace_id: Optional[int] = Header(default=None, alias="X-Workspace-ID"),
+):
     exc = HTTPException(status.HTTP_401_UNAUTHORIZED, "Could not validate credentials",
                         headers={"WWW-Authenticate": "Bearer"})
     try:
@@ -115,6 +131,14 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     user = db.query(User).filter(User.email == email.strip().lower()).first()
     if not user or not user.is_active:
         raise exc
+    if int(payload.get("tv", 0) or 0) != int(getattr(user, "token_version", 0) or 0):
+        raise exc
+    if requested_workspace_id is not None and requested_workspace_id != user.workspace_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Workspace is outside your account scope")
+    if getattr(user, "must_change_password", False):
+        allowed_paths = {"/auth/change-password", "/auth/me", "/auth/me/profile"}
+        if request.url.path not in allowed_paths:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Password change required before accessing this resource")
     if user.role != "admin" and user.department_id is not None:
         department = db.query(Department).filter(
             Department.id == user.department_id,
@@ -193,7 +217,7 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "This department is inactive. Contact your administrator.")
 
     return {
-        "access_token": _make_token(user.email),
+        "access_token": _make_token(user),
         "token_type":   "bearer",
         "user": _user_payload(user),
     }
@@ -218,14 +242,19 @@ class PasswordChange(BaseModel):
 def change_password(data: PasswordChange, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     if not current_user.check_password(data.current_password):
         raise HTTPException(400, "Current password is incorrect")
-    if len(data.new_password) < 8:
-        raise HTTPException(400, "New password must be at least 8 characters")
+    _validate_password(data.new_password, min_len=8)
     if data.new_password == data.current_password:
         raise HTTPException(400, "New password must be different from the current one")
     current_user.set_password(data.new_password)
     current_user.must_change_password = False
+    current_user.token_version = int(getattr(current_user, "token_version", 0) or 0) + 1
     db.commit()
-    return {"message": "Password updated"}
+    db.refresh(current_user)
+    return {
+        "message": "Password updated",
+        "access_token": _make_token(current_user),
+        "user": _user_payload(current_user),
+    }
 
 
 # ── GET /auth/users (admin only) ────────────────────────────────
@@ -279,6 +308,7 @@ def create_user(data: UserCreate, db: Session = Depends(get_db), _admin: User = 
         department_id = None
         cluster = None
 
+    _validate_password(data.password, min_len=6)
     new_user = User(
         name=data.name or email.split("@")[0],
         email=email,
@@ -322,8 +352,7 @@ def create_user_from_faculty(data: FacultyAccountCreate, db: Session = Depends(g
         raise HTTPException(400, "This faculty is already linked to a login")
 
     pw = (data.password or "").strip() or secrets.token_urlsafe(6)
-    if len(pw) < 6:
-        raise HTTPException(400, "Password must be at least 6 characters")
+    _validate_password(pw, min_len=6)
 
     new_user = User(name=fac.name, email=email, role="faculty", faculty_id=fac.id,
                     workspace_id=_admin.workspace_id, department_id=fac.department_id, cluster=fac.cluster)
@@ -450,9 +479,7 @@ class PasswordReset(BaseModel):
 # ── POST /auth/users/{id}/reset-password (admin sets a new temporary password) ──
 @router.post("/users/{user_id}/reset-password")
 def reset_user_password(user_id: int, data: PasswordReset, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
-    pw = (data.password or "").strip()
-    if len(pw) < 6:
-        raise HTTPException(400, "Password must be at least 6 characters")
+    pw = _validate_password((data.password or "").strip(), min_len=6)
 
     target = db.query(User).filter(User.id == user_id, User.workspace_id == _admin.workspace_id).first()
     if not target:
@@ -460,6 +487,7 @@ def reset_user_password(user_id: int, data: PasswordReset, db: Session = Depends
 
     target.set_password(pw)
     target.must_change_password = True
+    target.token_version = int(getattr(target, "token_version", 0) or 0) + 1
     _LOGIN_FAILS.pop(target.email, None)   # also clears a login lockout
     db.commit()
 
@@ -476,6 +504,10 @@ def delete_user(user_id: int, db: Session = Depends(get_db), _admin: User = Depe
     if not target:
         raise HTTPException(404, "User not found")
 
+    db.query(AuditLog).filter(AuditLog.performed_by_user_id == target.id).update(
+        {AuditLog.performed_by_user_id: None},
+        synchronize_session=False,
+    )
     db.delete(target)
     db.commit()
 

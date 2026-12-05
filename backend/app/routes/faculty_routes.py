@@ -147,10 +147,18 @@ def update_faculty(id: int, data: FacultyUpdate, db: Session = Depends(get_db), 
         raise HTTPException(status_code=403, detail="This faculty belongs to another cluster")
     lock_workspace_schedule(db, _a.workspace_id)
     lock_workspace_resource(db, 741928, _a.workspace_id)
+    provided = getattr(data, "model_fields_set", getattr(data, "__fields_set__", set()))
     new_department_id = faculty.department_id
-    if _a.role == "admin" and data.department_id is not None:
-        new_department_id = _department_for_write(db, data.department_id, _a)
-    new_cluster = data.cluster if _a.role == "admin" and data.cluster is not None else faculty.cluster
+    new_cluster = faculty.cluster
+    if _a.role == "admin":
+        if "department_id" in provided:
+            new_department_id = _department_for_write(db, data.department_id, _a)
+        if "cluster" in provided:
+            new_cluster = data.cluster
+        if new_department_id is None:
+            new_cluster = None
+    if new_cluster is not None and (new_department_id is None or new_cluster < 1):
+        raise HTTPException(400, "A positive cluster requires a department")
     identity_changed = (new_department_id, new_cluster) != (faculty.department_id, faculty.cluster)
     name_changed = data.name is not None and data.name.strip().casefold() != faculty.name.strip().casefold()
     if (identity_changed or name_changed) and _faculty_is_referenced(db, faculty, _a.workspace_id):
@@ -162,22 +170,26 @@ def update_faculty(id: int, data: FacultyUpdate, db: Session = Depends(get_db), 
         Faculty.id != faculty.id,
     ).first():
         raise HTTPException(409, "A faculty record with this email already exists")
-    if data.name        is not None: faculty.name        = data.name.strip()
+    if data.name        is not None:
+        if not data.name.strip():
+            raise HTTPException(400, "Faculty name cannot be empty")
+        faculty.name = data.name.strip()
     if data.designation is not None: faculty.designation = data.designation.strip()
     if data.subjects    is not None: faculty.subjects    = data.subjects.strip()
     if data.workload    is not None: faculty.workload    = data.workload
     if data.labs        is not None: faculty.labs        = data.labs.strip()
     if data.email       is not None: faculty.email       = email or None
     if data.phone       is not None: faculty.phone       = data.phone.strip() or None
-    if _a.role == "admin" and data.department_id is not None:
+    if _a.role == "admin":
         faculty.department_id = new_department_id
-    if _a.role == "admin" and data.cluster is not None:
-        if faculty.department_id is None or data.cluster < 1:
-            raise HTTPException(400, "A positive cluster requires a department")
-        faculty.cluster = data.cluster
+        faculty.cluster = new_cluster
 
-    if data.department_id is not None or data.cluster is not None:
-        db.query(User).filter(User.faculty_id == faculty.id, User.workspace_id == _a.workspace_id).update({
+    if _a.role == "admin" and ("department_id" in provided or "cluster" in provided):
+        db.query(User).filter(
+            User.faculty_id == faculty.id,
+            User.workspace_id == _a.workspace_id,
+            User.role == "faculty",
+        ).update({
             User.department_id: faculty.department_id,
             User.cluster: faculty.cluster,
         })
@@ -223,39 +235,65 @@ def bulk_import_faculty(data: dict, db: Session = Depends(get_db), _a: User = De
     skipped = []
     seen_emails = {e.lower() for (e,) in db.query(Faculty.email).filter(Faculty.workspace_id == _a.workspace_id).all() if e}
 
-    for record in records:
+    for idx, record in enumerate(records, start=1):
         try:
-            name = (record.get("name") or "").strip()
-            if not name:
-                errors.append("Skipped a row: name is required")
-                continue
-            email = (record.get("email") or "").strip().lower() or None
-            if email and email in seen_emails:
-                skipped.append(f"{name} ({email}) already exists")
-                continue
-            if email:
-                seen_emails.add(email)
-            department_id = _department_for_write(db, record.get("department_id") or None, _a)
-            cluster = _a.cluster if _a.role == "coordinator" else (record.get("cluster") or None)
-            if cluster is not None and (department_id is None or int(cluster) < 1):
-                raise ValueError("A positive cluster requires a department")
-            new_faculty.append(Faculty(
-                workspace_id = _a.workspace_id,
-                name        = name,
-                designation = record.get("designation") or "",
-                subjects    = record.get("subjects") or "",
-                workload    = int(record.get("workload") or 0),
-                labs        = record.get("labs") or "",
-                email       = email,
-                phone       = (record.get("phone") or "").strip() or None,
-                department_id = department_id,
-                cluster     = cluster,
-            ))
+            with db.begin_nested():
+                name = (record.get("name") or "").strip()
+                if not name:
+                    errors.append(f"Row {idx}: name is required")
+                    continue
+                email = (record.get("email") or "").strip().lower() or None
+                if email and email in seen_emails:
+                    skipped.append(f"{name} ({email}) already exists")
+                    continue
+
+                raw_dept = record.get("department_id")
+                if raw_dept in (None, ""):
+                    req_dept = None
+                else:
+                    try:
+                        req_dept = int(raw_dept)
+                    except (TypeError, ValueError):
+                        raise ValueError("department_id must be an integer")
+
+                raw_cluster = record.get("cluster")
+                if _a.role == "coordinator":
+                    cluster = _a.cluster
+                elif raw_cluster in (None, ""):
+                    cluster = None
+                else:
+                    try:
+                        cluster = int(raw_cluster)
+                    except (TypeError, ValueError):
+                        raise ValueError("cluster must be an integer")
+
+                department_id = _department_for_write(db, req_dept, _a)
+                if cluster is not None and (department_id is None or cluster < 1):
+                    raise ValueError("A positive cluster requires a department")
+
+                f_obj = Faculty(
+                    workspace_id = _a.workspace_id,
+                    name        = name,
+                    designation = (record.get("designation") or "").strip() or "",
+                    subjects    = (record.get("subjects") or "").strip() or "",
+                    workload    = int(record.get("workload") or 0),
+                    labs        = (record.get("labs") or "").strip() or "",
+                    email       = email,
+                    phone       = (record.get("phone") or "").strip() or None,
+                    department_id = department_id,
+                    cluster     = cluster,
+                )
+                db.add(f_obj)
+                db.flush()
+                if email:
+                    seen_emails.add(email)
+                new_faculty.append(f_obj)
+        except HTTPException as exc:
+            errors.append(f"{record.get('name', f'Row {idx}')}: {exc.detail}")
         except Exception as e:
-            errors.append(f"{record.get('name', '?')}: {str(e)}")
+            errors.append(f"{record.get('name', f'Row {idx}')}: {str(e)}")
 
     if new_faculty:
-        db.bulk_save_objects(new_faculty)
         db.commit()
         imported = len(new_faculty)
 

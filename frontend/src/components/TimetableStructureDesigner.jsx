@@ -167,10 +167,21 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
     } catch (error) {
       console.error('Logo upload error:', error);
       const detail = error.response?.data?.detail;
-      setMessage(`❌ ${detail || 'Error uploading logo (Admin access required)'}`);
+      const msg = typeof detail === 'string' ? detail : (detail?.message || error.message || 'Error uploading logo (Admin access required)');
+      setMessage(`❌ ${msg}`);
     } finally {
       setUploadingLogo(false);
     }
+  };
+
+  const formatApiError = (err, fallback) => {
+    const detail = err?.response?.data?.detail;
+    if (!detail) return err?.message || fallback;
+    if (typeof detail === 'string') return detail;
+    if (Array.isArray(detail)) return detail.map(d => d?.msg || JSON.stringify(d)).join('; ');
+    const base = detail.message || fallback;
+    const extras = Array.isArray(detail.conflicts) ? detail.conflicts : (Array.isArray(detail.errors) ? detail.errors : []);
+    return extras.length ? `${base}: ${extras.slice(0, 3).join('; ')}` : base;
   };
 
   const handleSaveAndApply = async () => {
@@ -195,7 +206,7 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
 
       setMessage('✓ Structure saved and applied successfully!');
     } catch (err) {
-      setMessage('Error: ' + (err.response?.data?.detail || err.message));
+      setMessage('Error: ' + formatApiError(err, 'Failed to save structure'));
     } finally {
       setSaving(false);
     }
@@ -210,7 +221,7 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
       await loadConfig();
       setMessage('✓ Reset to defaults');
     } catch (err) {
-      setMessage('Error resetting: ' + (err.response?.data?.detail || err.message));
+      setMessage('Error resetting: ' + formatApiError(err, 'Failed to reset structure'));
     } finally {
       setSaving(false);
     }
@@ -330,6 +341,9 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
             </button>
             <button onClick={() => addSlot('BREAK')} style={styles.addButton}>
               + Add Break
+            </button>
+            <button onClick={() => addSlot('LUNCH')} style={styles.addButton}>
+              + Add Lunch
             </button>
           </div>
         </div>
@@ -469,6 +483,13 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
         )}
 
         <div style={styles.buttonGroup}>
+          <button
+            onClick={handleReset}
+            disabled={saving}
+            style={styles.resetButton}
+          >
+            🔄 Reset to Defaults
+          </button>
           <button
             onClick={handleSaveAndApply}
             disabled={saving}

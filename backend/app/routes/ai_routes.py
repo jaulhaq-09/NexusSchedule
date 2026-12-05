@@ -1,3 +1,4 @@
+import re
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -10,8 +11,70 @@ from app.models.user import User
 
 router = APIRouter(prefix="/ai", tags=["AI"], dependencies=[Depends(require_admin)])
 
+
 class CoordinatorRequest(BaseModel):
     subject_id: int
+
+
+def _faculty_teaches_subject(faculty: Faculty, subject: Subject) -> bool:
+    tokens = {
+        tok.strip().casefold()
+        for tok in re.split(r"[,;|/\n]+", faculty.subjects or "")
+        if tok.strip()
+    }
+    subj_name = (subject.subject_name or "").strip().casefold()
+    subj_code = (subject.subject_code or "").strip().casefold()
+    return (bool(subj_name) and subj_name in tokens) or (bool(subj_code) and subj_code in tokens)
+
+
+def _eligible_faculty_for_subject(all_faculty: list[Faculty], subject: Subject) -> list[Faculty]:
+    return [
+        f for f in all_faculty
+        if _faculty_teaches_subject(f, subject)
+        and f.department_id in (None, subject.department_id)
+        and (subject.cluster is None or f.cluster in (None, subject.cluster))
+    ]
+
+
+def _resolve_faculty_ids(suggestions: list[dict], eligible: list[Faculty]) -> list[dict]:
+    name_counts = {}
+    for faculty in eligible:
+        name_counts[faculty.name] = name_counts.get(faculty.name, 0) + 1
+    name_to_id = {f.name: f.id for f in eligible if name_counts[f.name] == 1}
+    for s in suggestions:
+        s["faculty_id"] = name_to_id.get(s.get("faculty_name"))
+    return suggestions
+
+
+@router.post("/suggest-coordinator")
+def suggest_coordinator(data: CoordinatorRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    subject = db.query(Subject).filter(
+        Subject.id == data.subject_id,
+        Subject.workspace_id == admin.workspace_id,
+    ).first()
+    if not subject:
+        raise HTTPException(404, "Subject not found")
+
+    all_faculty = db.query(Faculty).filter(Faculty.workspace_id == admin.workspace_id).all()
+    eligible = _eligible_faculty_for_subject(all_faculty, subject)
+    if not eligible:
+        return {"suggestions": [], "message": "No eligible faculty found"}
+
+    payload = [{
+        "name": f.name,
+        "designation": getattr(f, "designation", "Faculty"),
+        "workload": getattr(f, "workload", None),
+        "subjects": f.subjects,
+    } for f in eligible]
+
+    try:
+        suggestions = ai_service.suggest_coordinator(subject.subject_name, payload)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"AI suggestion failed: {str(e)}")
+
+    return {"suggestions": _resolve_faculty_ids(suggestions, eligible)}
+
+
 @router.get("/suggest-coordinators-bulk")
 def suggest_coordinators_bulk(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     subjects = db.query(Subject).filter(Subject.workspace_id == admin.workspace_id).all()
@@ -22,12 +85,7 @@ def suggest_coordinators_bulk(db: Session = Depends(get_db), admin: User = Depen
     eligible_by_subject = {}  # subject_id -> list of real Faculty ORM objects, for ID lookup
 
     for subject in subjects:
-        eligible = [
-            f for f in all_faculty
-            if subject.subject_name.lower() in (f.subjects or "").lower()
-            and f.department_id in (None, subject.department_id)
-            and (subject.cluster is None or f.cluster in (None, subject.cluster))
-        ]
+        eligible = _eligible_faculty_for_subject(all_faculty, subject)
         if not eligible:
             no_match_ids.append(subject.id)
             continue
@@ -52,15 +110,7 @@ def suggest_coordinators_bulk(db: Session = Depends(get_db), admin: User = Depen
             for item in payload:
                 sid_str = str(item["subject_id"])
                 if sid_str in batch_result:
-                    suggestions = batch_result[sid_str]
-                    # Resolve each suggestion's real faculty_id by matching name —
-                    # never trust the AI to invent or echo back a numeric ID.
-                    name_counts = {}
-                    for faculty in eligible_by_subject[item["subject_id"]]:
-                        name_counts[faculty.name] = name_counts.get(faculty.name, 0) + 1
-                    name_to_id = {f.name: f.id for f in eligible_by_subject[item["subject_id"]] if name_counts[f.name] == 1}
-                    for s in suggestions:
-                        s["faculty_id"] = name_to_id.get(s.get("faculty_name"))
+                    suggestions = _resolve_faculty_ids(batch_result[sid_str], eligible_by_subject[item["subject_id"]])
                     results[item["subject_id"]] = {"suggestions": suggestions}
                 else:
                     results[item["subject_id"]] = {"error": "AI did not return a result for this subject"}

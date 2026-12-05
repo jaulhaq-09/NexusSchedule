@@ -113,10 +113,14 @@ def create_subject(data: SubjectCreate, db: Session = Depends(get_db), _a: User 
     if _duplicate_name(db, data.subject_name, _a.workspace_id, department_id, cluster):
         raise HTTPException(409, "A subject with this name already exists in this scope or is shared")
 
+    hours_per_week = 4 if data.hours_per_week is None else data.hours_per_week
+    if hours_per_week < 0:
+        raise HTTPException(400, "hours_per_week cannot be negative")
+
     subject = Subject(
         subject_name    = data.subject_name.strip(),
         subject_code    = code,
-        hours_per_week  = data.hours_per_week or 4,
+        hours_per_week  = hours_per_week,
         subject_type    = data.subject_type or "THEORY",
         course_category = data.course_category,
         semester        = data.semester,
@@ -187,23 +191,28 @@ def update_subject(id: int, data: SubjectCreate, db: Session = Depends(get_db), 
     if _duplicate_name(db, data.subject_name, _a.workspace_id, new_department_id, new_cluster, exclude_id=id):
         raise HTTPException(409, "A subject with this name already exists in this scope or is shared")
 
+    new_semester = data.semester if "semester" in provided_fields else subject.semester
     identity_changed = (
         subject.subject_name.strip().casefold() != data.subject_name.strip().casefold()
         or subject.department_id != new_department_id
         or subject.cluster != new_cluster
-        or (data.semester is not None and subject.semester != data.semester)
+        or subject.semester != new_semester
     )
     if identity_changed:
         reference = subject_reference(db, subject)
         if reference:
             raise HTTPException(409, f"Cannot rename, move, or change semester while this subject is used by {reference}")
 
+    new_hours = 4 if data.hours_per_week is None else data.hours_per_week
+    if new_hours < 0:
+        raise HTTPException(400, "hours_per_week cannot be negative")
+
     subject.subject_name    = data.subject_name.strip()
     subject.subject_code    = code
-    subject.hours_per_week  = data.hours_per_week or 4
+    subject.hours_per_week  = new_hours
     subject.subject_type    = data.subject_type or "THEORY"
     subject.course_category = data.course_category
-    if data.semester is not None:
+    if "semester" in provided_fields:
         subject.semester = data.semester
     if _a.role == "admin":
         subject.department_id = new_department_id
@@ -290,58 +299,73 @@ def bulk_create_subjects(payload: dict, db: Session = Depends(get_db), _a: User 
         return c1 is None or c2 is None or c1 == c2
 
     for i, item in enumerate(data):
-        code = (item.get("subject_code") or "").strip().upper()
-        req_cluster = item.get("cluster")
-        if req_cluster not in (None, ""):
-            try:
-                req_cluster = int(req_cluster)
-            except (TypeError, ValueError):
-                errors.append(f"Row {i+1}: cluster must be a positive integer")
-                continue
-        else:
-            req_cluster = None
         try:
-            item_department_id, item_cluster = _validate_scope(db, item.get("department_id"), req_cluster, _a)
+            with db.begin_nested():
+                code = (item.get("subject_code") or "").strip().upper()
+                raw_dept = item.get("department_id")
+                if raw_dept in (None, ""):
+                    req_dept = None
+                else:
+                    try:
+                        req_dept = int(raw_dept)
+                    except (TypeError, ValueError):
+                        errors.append(f"Row {i+1}: department_id must be an integer")
+                        continue
+                req_cluster = item.get("cluster")
+                if req_cluster not in (None, ""):
+                    try:
+                        req_cluster = int(req_cluster)
+                    except (TypeError, ValueError):
+                        errors.append(f"Row {i+1}: cluster must be a positive integer")
+                        continue
+                else:
+                    req_cluster = None
+                item_department_id, item_cluster = _validate_scope(db, req_dept, req_cluster, _a)
+                if not code:
+                    errors.append(f"Row {i+1}: subject_code is required")
+                    continue
+                name = (item.get("subject_name") or "").strip()
+                seen_duplicate = any(
+                    seen_code == code and _scopes_overlap(seen_dept, seen_cl, item_department_id, item_cluster)
+                    for seen_dept, seen_cl, seen_code in seen_in_batch
+                )
+                if seen_duplicate or _duplicate_code(db, code, _a.workspace_id, item_department_id, item_cluster):
+                    errors.append(f"Row {i+1}: Subject code '{code}' already exists in this scope")
+                    continue
+                if not name:
+                    errors.append(f"Row {i+1}: subject_name is required")
+                    continue
+                name_collision_in_batch = any(
+                    seen_name == name.casefold() and _scopes_overlap(seen_dept, seen_cl, item_department_id, item_cluster)
+                    for seen_dept, seen_cl, seen_name in seen_names_in_batch
+                )
+                if name_collision_in_batch or _duplicate_name(db, name, _a.workspace_id, item_department_id, item_cluster):
+                    errors.append(f"Row {i+1}: subject name '{name}' already exists in this scope or is shared")
+                    continue
+                raw_hours = item.get("hours_per_week")
+                hours = 4 if raw_hours in (None, "") else int(raw_hours)
+                if hours < 0:
+                    raise ValueError("hours_per_week cannot be negative")
+                raw_sem = item.get("semester")
+                sem = None if raw_sem in (None, "") else int(raw_sem)
+                subject = Subject(
+                    subject_name    = name,
+                    subject_code    = code,
+                    hours_per_week  = hours,
+                    subject_type    = item.get("subject_type") or "THEORY",
+                    course_category = item.get("course_category"),
+                    semester        = sem,
+                    department_id   = item_department_id,
+                    cluster         = item_cluster,
+                    workspace_id    = _a.workspace_id,
+                )
+                db.add(subject)
+                db.flush()
+                created.append(subject)
+                seen_in_batch.add((item_department_id, item_cluster, code))
+                seen_names_in_batch.add((item_department_id, item_cluster, name.casefold()))
         except HTTPException as exc:
             errors.append(f"Row {i+1}: {exc.detail}")
-            continue
-        if not code:
-            errors.append(f"Row {i+1}: subject_code is required")
-            continue
-        name = (item.get("subject_name") or "").strip()
-        seen_duplicate = any(
-            seen_code == code and _scopes_overlap(seen_dept, seen_cl, item_department_id, item_cluster)
-            for seen_dept, seen_cl, seen_code in seen_in_batch
-        )
-        if seen_duplicate or _duplicate_code(db, code, _a.workspace_id, item_department_id, item_cluster):
-            errors.append(f"Row {i+1}: Subject code '{code}' already exists in this scope")
-            continue
-        if not name:
-            errors.append(f"Row {i+1}: subject_name is required")
-            continue
-        name_collision_in_batch = any(
-            seen_name == name.casefold() and _scopes_overlap(seen_dept, seen_cl, item_department_id, item_cluster)
-            for seen_dept, seen_cl, seen_name in seen_names_in_batch
-        )
-        if name_collision_in_batch or _duplicate_name(db, name, _a.workspace_id, item_department_id, item_cluster):
-            errors.append(f"Row {i+1}: subject name '{name}' already exists in this scope or is shared")
-            continue
-        try:
-            subject = Subject(
-                subject_name    = name,
-                subject_code    = code,
-                hours_per_week  = item.get("hours_per_week") or 4,
-                subject_type    = item.get("subject_type") or "THEORY",
-                course_category = item.get("course_category"),
-                semester        = item.get("semester"),
-                department_id   = item_department_id,
-                cluster         = item_cluster,
-                workspace_id    = _a.workspace_id,
-            )
-            db.add(subject)
-            created.append(subject)
-            seen_in_batch.add((item_department_id, item_cluster, code))
-            seen_names_in_batch.add((item_department_id, item_cluster, name.casefold()))
         except Exception as e:
             errors.append(f"Row {i+1}: {str(e)}")
 

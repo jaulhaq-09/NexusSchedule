@@ -141,21 +141,51 @@ def get_all_labs(db: Session = Depends(get_db), _u: User = Depends(get_current_u
 @router.get("/utilization")
 def lab_utilization(db: Session = Depends(get_db), _u: User = Depends(get_current_user)):
     """
-    Combines two data sources per product decision:
+    Combines two data sources:
       1. Main generated/saved timetables (SavedTimetable.timetable_data JSON)
-      2. Additional/remedial classes (AdditionalClass table)
-    Both are matched against Room.room_type == "LAB" to determine which
-    entries actually represent lab-room usage. The old version queried the
-    Timetable ORM table, which nothing in the current save flow populates —
-    same root cause already fixed for /timetable/view and /timetable/today-workload.
+      2. Additional/remedial classes (AdditionalClass table) held in LAB rooms
+    Expands multi-period spans across configured period slots without N+1 queries.
     """
     import json
     from app.models.saved_timetable import SavedTimetable
     from app.models.additional_class import AdditionalClass
-    from app.models.room import Room
-    from app.models.section import Section
+    from app.models.institution_config import InstitutionConfig
 
     grid = {}
+
+    sections_by_id = {
+        s.id: s for s in db.query(Section).filter(Section.workspace_id == _u.workspace_id).all()
+    }
+    rooms_by_id = {
+        r.id: r for r in db.query(Room).filter(Room.workspace_id == _u.workspace_id).all()
+    }
+    cfg = db.query(InstitutionConfig).filter(InstitutionConfig.workspace_id == _u.workspace_id).first()
+    period_labels = []
+    label_to_idx = {}
+    if cfg and isinstance(cfg.slot_template, list):
+        for slot in cfg.slot_template:
+            if not isinstance(slot, dict):
+                continue
+            if str(slot.get("slot_type") or "").upper() == "PERIOD":
+                lbl = f"{slot.get('start_time', '')}-{slot.get('end_time', '')}"
+                period_labels.append(lbl)
+                label_to_idx[lbl.strip()] = len(period_labels) - 1
+                if slot.get("label"):
+                    label_to_idx[str(slot.get("label")).strip()] = len(period_labels) - 1
+
+    def expand_slots(time_slot: str, span: int) -> list:
+        if not time_slot:
+            return []
+        try:
+            count = max(1, int(span or 1))
+        except (TypeError, ValueError):
+            count = 1
+        if count == 1:
+            return [time_slot]
+        idx = label_to_idx.get(str(time_slot).strip())
+        if idx is None:
+            return [time_slot]
+        return period_labels[idx:idx + count] or [time_slot]
 
     def add_entry(lab_name, day, time_slot, section_name, subject_name, department_id):
         if not lab_name or not day or not time_slot:
@@ -187,7 +217,7 @@ def lab_utilization(db: Session = Depends(get_db), _u: User = Depends(get_curren
     for row in saved_rows:
         section_name = None
         if row.section_id:
-            sec = db.query(Section).filter(Section.id == row.section_id, Section.workspace_id == _u.workspace_id).first()
+            sec = sections_by_id.get(row.section_id)
             section_name = sec.section_name if sec else row.label
 
         try:
@@ -198,14 +228,16 @@ def lab_utilization(db: Session = Depends(get_db), _u: User = Depends(get_curren
         for entry in entries:
             if not entry.get("isLab"):
                 continue
+            span = entry.get("span") or (2 if entry.get("isLab") else 1)
             units = [entry.get("batchA") or {}, entry.get("batchB") or {}] if entry.get("isBatchSplit") else [entry]
             for unit in units:
                 room_id = unit.get("room_id", unit.get("roomId")) or row.room_id
-                room = db.query(Room).filter(Room.id == room_id, Room.workspace_id == _u.workspace_id).first() if room_id else None
+                room = rooms_by_id.get(room_id) if room_id else None
                 if not room or (room.room_type or "").strip().upper() != "LAB":
                     continue
                 lab_name = unit.get("subject") or entry.get("subject")
-                add_entry(lab_name, entry.get("day"), entry.get("time"), section_name, lab_name, row.department_id)
+                for slot_label in expand_slots(entry.get("time"), span):
+                    add_entry(lab_name, entry.get("day"), slot_label, section_name, lab_name, row.department_id)
 
     additional_query = db.query(AdditionalClass).filter(
         AdditionalClass.workspace_id == _u.workspace_id,
@@ -217,23 +249,22 @@ def lab_utilization(db: Session = Depends(get_db), _u: User = Depends(get_curren
             additional_query = additional_query.filter(AdditionalClass.cluster == _u.cluster)
     additional = additional_query.all()
     for ac in additional:
-        if (ac.reason or "").lower() != "lab":
-            continue
-
-        room = db.query(Room).filter(Room.id == ac.room_id, Room.workspace_id == _u.workspace_id).first() if ac.room_id else None
-        if not room:
+        room = rooms_by_id.get(ac.room_id) if ac.room_id else None
+        if not room or (room.room_type or "").strip().upper() != "LAB":
             continue
 
         section_names = []
         for sid in (ac.section_ids or []):
-            sec = db.query(Section).filter(Section.id == sid, Section.workspace_id == _u.workspace_id).first()
+            sec = sections_by_id.get(sid)
             if sec:
                 section_names.append(sec.section_name)
         if not section_names:
             section_names = [ac.student_group_name or "Additional Class"]
 
-        for sname in section_names:
-            add_entry(ac.subject_name, ac.day, ac.time, sname, ac.subject_name, ac.department_id)
+        span = getattr(ac, "duration_slots", None) or 1
+        for slot_label in expand_slots(ac.time, span):
+            for sname in section_names:
+                add_entry(ac.subject_name, ac.day, slot_label, sname, ac.subject_name, ac.department_id)
 
     result = list(grid.values())
     return {"utilization": result}
@@ -309,7 +340,13 @@ def update_lab(lab_id: int, lab: LabUpdate, db: Session = Depends(get_db), _a: U
     if _a.role == "admin":
         update_data["department_id"] = target_department_id
         update_data["cluster"] = target_cluster
+    if "lab_name" in update_data:
+        if update_data["lab_name"] is None or not str(update_data["lab_name"]).strip():
+            raise HTTPException(422, "Lab name cannot be empty or null")
+        update_data["lab_name"] = str(update_data["lab_name"]).strip()
     target_lab_name = update_data.get("lab_name", db_lab.lab_name)
+    if not target_lab_name or not str(target_lab_name).strip():
+        raise HTTPException(422, "Lab name cannot be empty")
     lock_workspace_schedule(db, _a.workspace_id)
     if (target_department_id, target_cluster, target_lab_name.strip().casefold()) != (
         db_lab.department_id, db_lab.cluster, db_lab.lab_name.strip().casefold()
@@ -453,62 +490,81 @@ def bulk_import_labs(data: dict, db: Session = Depends(get_db), _a: User = Depen
     workspace_rooms = db.query(Room).filter(Room.workspace_id == _a.workspace_id).all()
     seen_lab_identities = []
 
-    for record in records:
+    for idx, record in enumerate(records, start=1):
         try:
-            lab_name = (record.get("lab_name") or "").strip()
-            if not lab_name:
-                errors.append("Skipped a row: lab_name is required")
-                continue
+            with db.begin_nested():
+                lab_name = (record.get("lab_name") or "").strip()
+                if not lab_name:
+                    errors.append(f"Row {idx}: lab_name is required")
+                    continue
 
-            req_cluster = record.get("cluster")
-            if req_cluster not in (None, ""):
-                req_cluster = int(req_cluster)
-            else:
-                req_cluster = None
-            department_id, cluster = _validate_lab_scope(db, record.get("department_id") or None, req_cluster, _a)
-            normalized_name = lab_name.casefold()
-            if any(
-                existing_name == normalized_name
-                and (existing_department is None or department_id is None or (
-                    existing_department == department_id
-                    and (existing_cluster is None or cluster is None or existing_cluster == cluster)
-                ))
-                for existing_department, existing_cluster, existing_name in seen_lab_identities
-            ):
-                raise ValueError(f"Lab '{lab_name}' occurs more than once in this import scope")
-            _ensure_lab_identity_available(db, _a.workspace_id, department_id, cluster, lab_name)
-
-            room_id = None
-            room_name_raw = (record.get("room_name") or "").strip()
-            if room_name_raw:
-                room_matches = [
-                    room for room in workspace_rooms
-                    if room.room_name.strip().casefold() == room_name_raw.casefold()
-                    and room.department_id in (None, department_id)
-                    and (cluster is None or room.cluster in (None, cluster))
-                ]
-                if len(room_matches) == 1:
-                    room_id = room_matches[0].id
-                elif not room_matches:
-                    errors.append(f"{lab_name}: room '{room_name_raw}' not found in this department; imported without a room")
+                raw_dept = record.get("department_id")
+                if raw_dept in (None, ""):
+                    req_dept = None
                 else:
-                    raise ValueError(f"Room '{room_name_raw}' is ambiguous in this department")
-            new_labs.append(Lab(
-                workspace_id   = _a.workspace_id,
-                lab_name       = lab_name,
-                lab_code       = (record.get("lab_code") or "").strip().upper() or None,
-                batch          = record.get("batch") or None,
-                hours_per_week = record.get("hours_per_week") or 2,
-                room_id        = room_id,
-                department_id  = department_id,
-                cluster        = cluster,
-            ))
-            seen_lab_identities.append((department_id, cluster, normalized_name))
+                    try:
+                        req_dept = int(raw_dept)
+                    except (TypeError, ValueError):
+                        raise ValueError("department_id must be an integer")
+
+                req_cluster = record.get("cluster")
+                if req_cluster not in (None, ""):
+                    try:
+                        req_cluster = int(req_cluster)
+                    except (TypeError, ValueError):
+                        raise ValueError("cluster must be an integer")
+                else:
+                    req_cluster = None
+                department_id, cluster = _validate_lab_scope(db, req_dept, req_cluster, _a)
+                normalized_name = lab_name.casefold()
+                if any(
+                    existing_name == normalized_name
+                    and (existing_department is None or department_id is None or (
+                        existing_department == department_id
+                        and (existing_cluster is None or cluster is None or existing_cluster == cluster)
+                    ))
+                    for existing_department, existing_cluster, existing_name in seen_lab_identities
+                ):
+                    raise ValueError(f"Lab '{lab_name}' occurs more than once in this import scope")
+                _ensure_lab_identity_available(db, _a.workspace_id, department_id, cluster, lab_name)
+
+                room_id = None
+                room_name_raw = (record.get("room_name") or "").strip()
+                if room_name_raw:
+                    room_matches = [
+                        room for room in workspace_rooms
+                        if room.room_name.strip().casefold() == room_name_raw.casefold()
+                        and room.department_id in (None, department_id)
+                        and (cluster is None or room.cluster in (None, cluster))
+                    ]
+                    if len(room_matches) == 1:
+                        room_id = room_matches[0].id
+                    elif not room_matches:
+                        errors.append(f"{lab_name}: room '{room_name_raw}' not found in this department; imported without a room")
+                    else:
+                        raise ValueError(f"Room '{room_name_raw}' is ambiguous in this department")
+                raw_hours = record.get("hours_per_week")
+                hours = 2 if raw_hours in (None, "") else int(raw_hours)
+                lab_obj = Lab(
+                    workspace_id   = _a.workspace_id,
+                    lab_name       = lab_name,
+                    lab_code       = (record.get("lab_code") or "").strip().upper() or None,
+                    batch          = record.get("batch") or None,
+                    hours_per_week = hours,
+                    room_id        = room_id,
+                    department_id  = department_id,
+                    cluster        = cluster,
+                )
+                db.add(lab_obj)
+                db.flush()
+                new_labs.append(lab_obj)
+                seen_lab_identities.append((department_id, cluster, normalized_name))
+        except HTTPException as exc:
+            errors.append(f"{record.get('lab_name', f'Row {idx}')}: {exc.detail}")
         except Exception as e:
-            errors.append(f"{record.get('lab_name', '?')}: {str(e)}")
+            errors.append(f"{record.get('lab_name', f'Row {idx}')}: {str(e)}")
 
     if new_labs:
-        db.bulk_save_objects(new_labs)
         db.commit()
         imported = len(new_labs)
 

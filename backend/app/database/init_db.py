@@ -5,30 +5,35 @@ Run this ONCE when switching to PostgreSQL
 
 from app.database.db import Base, engine
 from app.models import (
-    user, faculty, subject, room, section, 
-    timetable, timeslot, workspace, 
-    institution_config, department
+    user, faculty, subject, room, section,
+    timeslot, workspace, institution_config, department,
+    teaching_assignment, audit_log,
 )
 
 # Optional models
 try:
     from app.models import lab
-except:
+except ImportError:
     pass
 
 try:
     from app.models import saved_timetable
-except:
+except ImportError:
+    pass
+
+try:
+    from app.models import saved_faculty_tt
+except ImportError:
     pass
 
 try:
     from app.models import faculty_availability
-except:
+except ImportError:
     pass
 
 try:
     from app.models import additional_class
-except:
+except ImportError:
     pass
 
 

@@ -13,7 +13,7 @@ class UserCreate(BaseModel):
     name:       Optional[str] = ""
     email:      str
     password:   str
-    role:       Optional[str] = "admin"
+    role:       Optional[str] = "user"
     faculty_id: Optional[int] = None
     department_id: Optional[int] = None
     cluster: Optional[int] = None

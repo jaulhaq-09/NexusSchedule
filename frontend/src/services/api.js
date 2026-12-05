@@ -301,42 +301,31 @@ export const uploadLogo = (formData) => API.post('/institution-config/upload-log
 // ── FACULTY TIMETABLE ✅ FIXED ────────────────────────────────────────────────
 export const facultyTimetableAPI = {
   save(data) {
-    return API.post("/saved-faculty-tt/", data)
-      .then(res => res.data)
-      .catch(err => { console.error("Save faculty TT error:", err); return null; });
+    return API.post("/saved-faculty-tt/", data).then(res => res.data);
   },
 
   getAll(snapshotType = "regular") {
     return API.get("/saved-faculty-tt/", {
       params: snapshotType ? { snapshot_type: snapshotType } : {},
-    })
-      .then(res => res.data)
-      .catch(err => { console.error("Fetch faculty TT error:", err); return []; });
+    }).then(res => res.data);
   },
 
   getById(id) {
-    return API.get(`/saved-faculty-tt/${id}`)
-      .then(res => res.data)
-      .catch(err => { console.error("Fetch error:", err); return null; });
+    return API.get(`/saved-faculty-tt/${id}`).then(res => res.data);
   },
 
   update(id, data) {
-    return API.put(`/saved-faculty-tt/${id}`, data)
-      .then(res => res.data)
-      .catch(err => { console.error("Update error:", err); return null; });
+    return API.put(`/saved-faculty-tt/${id}`, data).then(res => res.data);
   },
 
   delete(id) {
-    return API.delete(`/saved-faculty-tt/${id}`)
-      .then(res => res.data)
-      .catch(err => { console.error("Delete error:", err); return null; });
+    return API.delete(`/saved-faculty-tt/${id}`).then(res => res.data);
   },
 
   archive(id, isArchived) {
-    return API.patch(`/saved-faculty-tt/${id}`, { is_archived: isArchived })
-      .then(res => res.data)
-      .catch(err => { console.error("Archive error:", err); return null; });
+    return API.patch(`/saved-faculty-tt/${id}`, { is_archived: isArchived }).then(res => res.data);
   },
+
   search(filters) {
     const params = new URLSearchParams();
     if (filters.academic_year) params.append("academic_year", filters.academic_year);
@@ -346,9 +335,7 @@ export const facultyTimetableAPI = {
     if (filters.is_archived !== undefined) params.append("is_archived", filters.is_archived);
     if (filters.snapshot_type) params.append("snapshot_type", filters.snapshot_type);
 
-    return API.get(`/saved-faculty-tt/search?${params}`)
-      .then(res => res.data)
-      .catch(err => { console.error("Search error:", err); return []; });
+    return API.get(`/saved-faculty-tt/search?${params}`).then(res => res.data);
   }
 };
 

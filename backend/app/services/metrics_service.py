@@ -16,12 +16,16 @@ class MetricsService:
         """Record incoming request"""
         self.request_count += 1
         if path not in self.endpoints:
-            self.endpoints[path] = {"count": 0, "errors": 0}
+            self.endpoints[path] = {"count": 0, "errors": 0, "total_time": 0.0, "avg_time": 0.0}
         self.endpoints[path]["count"] += 1
 
     def record_response_time(self, path: str, duration: float):
         """Record response time"""
         self.response_times.append(duration)
+        ep = self.endpoints.setdefault(path, {"count": 0, "errors": 0, "total_time": 0.0, "avg_time": 0.0})
+        ep["total_time"] = ep.get("total_time", 0.0) + float(duration)
+        denom = max(ep.get("count", 0), 1)
+        ep["avg_time"] = round(ep["total_time"] / denom, 4)
 
         # Keep only last 1000 response times
         if len(self.response_times) > 1000:

@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from "react";
 import API, { API_BASE_URL, facultyTimetableAPI, savedTimetablesAPI } from "../services/api";
+import { additionalClassAPI } from "../services/additionalClassApi";
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 // ✅ ADD THIS HOOK (Auto scroll to top)
 const useScrollToTop = () => {
@@ -114,7 +115,7 @@ const SnapshotCard = ({ tt, onArchive, onRestore, onDelete, onView }) => (
         ? <Btn onClick={() => onRestore(tt.id)} color={C.green} size="sm">♻️ Restore</Btn>
         : <Btn onClick={() => onArchive(tt.id)} color={C.orange} size="sm">📦 Archive</Btn>
       }
-      <Btn onClick={() => onView(tt.faculty_name)} color={C.blue} size="sm">👁️ View</Btn>
+      <Btn onClick={() => onView(tt)} color={C.blue} size="sm">👁️ View</Btn>
       <Btn onClick={() => onDelete(tt.id)} color={C.red} size="sm">🗑️ Delete</Btn>
     </div>
   </div>
@@ -125,15 +126,20 @@ const SnapshotCard = ({ tt, onArchive, onRestore, onDelete, onView }) => (
    ═══════════════════════════════════════════════════════════════════ */
 export default function FacultyTimetable({ restrictToSelf = false }) {
   useScrollToTop();  // ✅ ADD THIS LINE
+  const navigate = useNavigate();
 
   const currentUser = (() => {
     try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; }
   })();
+  const userRole = currentUser.role || localStorage.getItem("userRole");
+  const isEditor = userRole === "admin" || userRole === "coordinator";
 
   const [faculties, setFaculties] = useState([]);
   const [savedList, setSavedList] = useState([]);
   const [sections, setSections] = useState([]);
   const [sectionTimetables, setSectionTimetables] = useState([]);
+  const [additionalClasses, setAdditionalClasses] = useState([]);
+  const [viewingSnapshot, setViewingSnapshot] = useState(null);
   const [filteredList, setFilteredList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
@@ -198,14 +204,15 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
  const loadAllData = async () => {
   try {
     setLoading(true);
-    const [facRes, secRes, facTTRes, secTTRes, configRes, subRes, labRes] = await Promise.all([
+    const [facRes, secRes, facTTRes, secTTRes, configRes, subRes, labRes, acRes] = await Promise.all([
       API.get("/faculty").then(r => r.data),
       API.get("/sections").then(r => r.data),
-      facultyTimetableAPI.getAll(),
+      facultyTimetableAPI.getAll().catch(() => []),
       savedTimetablesAPI.getAll(),
       API.get("/institution-config").then(r => r.data),
       API.get("/subjects").then(r => r.data),
       API.get("/labs").then(r => r.data),
+      additionalClassAPI.getAll().then(r => r.data?.data || []).catch(() => []),
     ]);
     let slots = [];
     if (configRes?.slot_template) {
@@ -220,6 +227,7 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
     setSections(secRes || []);
     setSavedList(facTTRes || []);
     setSectionTimetables(secTTRes || []);
+    setAdditionalClasses(acRes || []);
     setSlotTemplate(slots);
     setSubjectsList(subRes || []);
     setLabsList(labRes || []);
@@ -258,7 +266,7 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
     setSaving(true);
     try {
       const targetFaculty = faculties.find(f => f.name === viewingFaculty);
-      const scheduleData = buildSchedule(viewingFaculty, sectionTimetables, sections, slotTemplate, targetFaculty?.id);
+      const scheduleData = buildSchedule(viewingFaculty, sectionTimetables, sections, slotTemplate, targetFaculty?.id, additionalClasses, academicYear, null);
       const matchedSemesters = [...new Set(
         (scheduleData.entries || [])
           .map(e => sections.find(s => s.section_name === e.section)?.semester)
@@ -278,7 +286,9 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
         setShowSaveModal(false);
         loadAllData();
       }
-    } catch { showToast("Failed to save", "error"); }
+    } catch (err) {
+      showToast(err.response?.data?.detail || "Failed to save", "error");
+    }
     finally { setSaving(false); }
   };
 
@@ -490,8 +500,15 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
                 ) : (
                   <div style={{ fontSize: "15px", fontWeight: "700", color: C.amber }}>👤 {viewingFaculty}</div>
                 )}
-                <div style={{ display: "flex", gap: "10px" }}>
-                  <Btn onClick={() => setShowSaveModal(true)} color={C.amber} size="md">💾 Save Snapshot</Btn>
+                <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+                  {viewingSnapshot && (
+                    <Btn onClick={() => setViewingSnapshot(null)} color={C.blue} size="md">
+                      ← Back to Live Schedule
+                    </Btn>
+                  )}
+                  {isEditor && !restrictToSelf && !viewingSnapshot && (
+                    <Btn onClick={() => setShowSaveModal(true)} color={C.amber} size="md">💾 Save Snapshot</Btn>
+                  )}
                   <Btn onClick={handleExportPDF} color={C.green} disabled={exporting} loading={exporting} size="md">📥 Export PDF</Btn>
                 </div>
               </div>
@@ -505,12 +522,15 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
               {viewingFaculty ? (
                 <ScheduleDisplay
                   facultyName={viewingFaculty}
+                  facultyId={viewingSnapshot?.faculty_id || faculties.find(f => f.name === viewingFaculty)?.id || null}
+                  snapshot={viewingSnapshot}
                   sectionTimetables={sectionTimetables}
+                  additionalClasses={additionalClasses}
                   sections={sections}
                   institutionName={institutionName}
                   institutionAddress={institutionAddress}
                   departmentName={departmentName}
-                  academicYear={academicYear}
+                  academicYear={viewingSnapshot?.academic_year || academicYear}
                   institutionLogo={institutionLogo}
                   slotTemplate={slotTemplate}
                   subjectsList={subjectsList}
@@ -703,7 +723,7 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
             {filteredList.map(tt => (
               <SnapshotCard key={`${tt.id}-${tt.is_archived}`} tt={tt}
                 onArchive={handleArchive} onRestore={handleRestore} onDelete={handleDelete}
-                onView={(name) => { setViewingFaculty(name); setActiveTab("view"); }}
+                onView={(ttObj) => { setViewingSnapshot(ttObj); setViewingFaculty(ttObj.faculty_name); setActiveTab("view"); }}
               />
             ))}
           </div>
@@ -719,7 +739,7 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
         padding: '0 28px 24px'
       }}>
         <button
-          onClick={() => window.location.href = '/additional-timetable'}
+          onClick={() => navigate('/additional-timetable')}
           title="Previous: Additional Timetable"
           style={{
             width: '38px',
@@ -741,7 +761,7 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
           ←
         </button>
         <button
-          onClick={() => window.location.href = '/admin'}
+          onClick={() => navigate('/admin')}
           title="Next: Admin"
           style={{
             width: '38px',
@@ -767,7 +787,7 @@ export default function FacultyTimetable({ restrictToSelf = false }) {
   );
 }
 
-function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, facultyId = null) {
+function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, facultyId = null, additionalClasses = [], academicYear = null, snapshot = null) {
   const facultyEntries = [];
   const sectionSet = new Set();
   const daysSet = new Set();
@@ -781,6 +801,47 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, f
   const times = (slots || [])
     .filter(slot => slot.slot_type === "PERIOD")
     .map(slot => `${slot.start_time} - ${slot.end_time}`);
+
+  if (snapshot && snapshot.timetable_data) {
+    let snapEntries = snapshot.timetable_data;
+    if (typeof snapEntries === "string") {
+      try { snapEntries = JSON.parse(snapEntries); } catch { snapEntries = []; }
+    }
+    if (Array.isArray(snapEntries)) {
+      snapEntries.forEach(entry => {
+        const cleanDay = (entry.day || "").toUpperCase().trim();
+        const cleanTime = (entry.time || "").trim();
+        const span = Math.max(1, Number(entry.span || (entry.isLab ? 2 : 1)));
+        facultyEntries.push({
+          day: cleanDay,
+          time: cleanTime,
+          subject: entry.subject || "—",
+          code: entry.code || "",
+          section: entry.section || "—",
+          cluster: entry.cluster || "—",
+          room: entry.room || "—",
+          isLab: !!entry.isLab,
+          span,
+          displayFaculty: entry.displayFaculty || "",
+        });
+        if (cleanDay) daysSet.add(cleanDay);
+        if (entry.section) sectionSet.add(entry.section);
+      });
+    }
+    const dayOrder = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
+    const days = dayOrder.filter(d => daysSet.has(d));
+    const labCount = facultyEntries.filter(e => e.isLab).length;
+    const theoryCount = facultyEntries.filter(e => !e.isLab).length;
+    return {
+      entries: facultyEntries,
+      days,
+      times,
+      totalClasses: facultyEntries.length,
+      labCount,
+      theoryCount,
+      sectionCount: sectionSet.size,
+    };
+  }
 
   const unitMatchesFaculty = (unit) => {
     const unitIds = Array.isArray(unit.faculty_ids)
@@ -797,7 +858,20 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, f
   };
 
   if (Array.isArray(sectionTimetables)) {
-    sectionTimetables.forEach((tt) => {
+    const activeSectionTimetables = [];
+    const seenSections = new Set();
+    const sorted = [...sectionTimetables]
+      .filter(tt => !tt.is_archived && tt.type !== "faculty" && tt.section_id)
+      .filter(tt => !academicYear || !tt.academic_year || tt.academic_year === academicYear)
+      .sort((a, b) => (Number(b.version || 0) - Number(a.version || 0)) || (Number(b.id || 0) - Number(a.id || 0)));
+    for (const tt of sorted) {
+      const key = `${tt.section_id}|${tt.academic_year || ""}|${tt.semester || ""}`;
+      if (seenSections.has(key)) continue;
+      seenSections.add(key);
+      activeSectionTimetables.push(tt);
+    }
+
+    activeSectionTimetables.forEach((tt) => {
       let data = tt.timetable_data;
       if (typeof data === "string") {
         try { data = JSON.parse(data); } catch { return; }
@@ -812,6 +886,7 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, f
           const cluster = sec?.cluster || "—";
           const cleanDay = (entry.day || "").toUpperCase().trim();
           const cleanTime = (entry.time || "").trim();
+          const span = Math.max(1, Number(entry.span || (entry.isLab ? 2 : 1)));
 
           units.forEach(unit => {
             if (!unitMatchesFaculty(unit)) return;
@@ -825,6 +900,7 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, f
               cluster,
               room: unit.roomName || entry.roomName || entry.room || "—",
               isLab: !!(entry.isLab || unit.isLab),
+              span,
               displayFaculty: (entry.isLab || unit.isLab) ? unitFaculty : "",
             });
 
@@ -836,11 +912,44 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, f
     });
   }
 
+  if (Array.isArray(additionalClasses)) {
+    additionalClasses.forEach(ac => {
+      if (ac.status === "cancelled" || ac.status === "completed") return;
+      if (academicYear && ac.academic_year && ac.academic_year !== academicYear) return;
+      const matchesId = facultyId != null && ac.faculty_id != null && String(ac.faculty_id) === String(facultyId);
+      const matchesName = (ac.faculty_name || "").trim().toLowerCase() === targetNameNorm;
+      if (!matchesId && !matchesName) return;
+
+      const cleanDay = (ac.day || "").toUpperCase().trim();
+      const cleanTime = (ac.time || "").trim();
+      const span = Math.max(1, Number(ac.duration_slots || 1));
+      const secNames = (ac.section_ids || [])
+        .map(sid => sections?.find(s => String(s.id) === String(sid))?.section_name)
+        .filter(Boolean);
+      const secLabel = secNames.join(", ") || ac.student_group_name || "Additional";
+
+      facultyEntries.push({
+        day: cleanDay,
+        time: cleanTime,
+        subject: `${ac.subject_name || "Additional"} (Extra)`,
+        code: "",
+        section: secLabel,
+        cluster: ac.cluster || "—",
+        room: ac.room_name || "—",
+        isLab: (ac.reason || "").toLowerCase() === "lab",
+        span,
+        displayFaculty: "",
+      });
+      if (cleanDay) daysSet.add(cleanDay);
+      if (secLabel) sectionSet.add(secLabel);
+    });
+  }
+
   // Deduplicate lab slots
   const seenLabs = new Set();
   const deduplicatedEntries = facultyEntries.filter(entry => {
     if (!entry.isLab) return true;
-    const labKey = `${entry.day}-${entry.subject}-${entry.section}`;
+    const labKey = `${entry.day}-${entry.time}-${entry.subject}-${entry.section}`;
     if (seenLabs.has(labKey)) return false;
     seenLabs.add(labKey);
     return true;
@@ -865,8 +974,8 @@ function buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, f
 /* ═══════════════════════════════════════════════════════════════════
    SCHEDULE DISPLAY
    ═══════════════════════════════════════════════════════════════════ */
-function ScheduleDisplay({ facultyName, sectionTimetables, sections, institutionName, institutionAddress, departmentName, academicYear, slotTemplate, institutionLogo, subjectsList = [], labsList = [] }) {
-  const scheduleData = buildSchedule(facultyName, sectionTimetables, sections, slotTemplate);
+function ScheduleDisplay({ facultyName, facultyId = null, snapshot = null, sectionTimetables, additionalClasses = [], sections, institutionName, institutionAddress, departmentName, academicYear, slotTemplate, institutionLogo, subjectsList = [], labsList = [] }) {
+  const scheduleData = buildSchedule(facultyName, sectionTimetables, sections, slotTemplate, facultyId, additionalClasses, academicYear, snapshot);
   const { entries = [], days = [], times = [], totalClasses = 0, labCount = 0, theoryCount = 0 } = scheduleData;
 
   const grid = {};
@@ -965,20 +1074,21 @@ function ScheduleDisplay({ facultyName, sectionTimetables, sections, institution
           </thead>
           <tbody>
             {days.map((day) => {
-              let skipNext = false;
+              let skipCount = 0;
               return (
                 <tr key={day}>
                   <td style={dayTdStyle}>{day}</td>
                   {times.map((t, tIdx) => {
-                    if (skipNext) { skipNext = false; return null; }
+                    if (skipCount > 0) { skipCount--; return null; }
 
                     const cellEntries = grid[day]?.[t] || [];
-                    const hasLab = cellEntries.some(e => e.isLab);
+                    const maxSpan = cellEntries.reduce((acc, e) => Math.max(acc, Number(e.span || (e.isLab ? 2 : 1))), 1);
+                    const effectiveSpan = Math.min(maxSpan, times.length - tIdx);
 
-                    if (hasLab && tIdx + 1 < times.length) {
-                      skipNext = true;
+                    if (effectiveSpan > 1) {
+                      skipCount = effectiveSpan - 1;
                       return (
-                        <td key={`${day}-${t}`} colSpan={2}
+                        <td key={`${day}-${t}`} colSpan={effectiveSpan}
                           style={{ padding: "12px 8px", border: "1px solid #000", textAlign: "center", fontSize: "8px", verticalAlign: "top", background: "white" }}>
                           {cellEntries.map((entry, idx) => (
                             <div key={idx} style={{ marginBottom: "10px" }}>
