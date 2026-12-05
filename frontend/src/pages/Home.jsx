@@ -1,23 +1,16 @@
 import { useNavigate } from "react-router-dom";
 import { useEffect, useState, useRef } from "react";
-import { useLocation } from "react-router-dom";
-
-// ✅ ADD THIS HOOK (Auto scroll to top)
-const useScrollToTop = () => {
-  const { pathname } = useLocation();
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
-};
-
-const FONTS = `@import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');`;
 
 function FloatingParticles() {
   const canvasRef = useRef(null);
   const mouseRef = useRef({ x: -9999, y: -9999 });
 
   useEffect(() => {
+    const prefersReducedMotion = typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (prefersReducedMotion) return undefined;
     const canvas = canvasRef.current;
+    if (!canvas) return undefined;
     const ctx = canvas.getContext('2d');
     let animationId;
 
@@ -167,10 +160,8 @@ function FloatingParticles() {
 }
 
 export default function HomeEnhancedCollege() {
-
-  useScrollToTop();  // ✅ ADD THIS LINE
-
   const navigate = useNavigate();
+  const isLoggedIn = localStorage.getItem("isAuthenticated") === "true" && !!localStorage.getItem("token");
   const [counters, setCounters] = useState({ sections: 0, faculty: 0, subjects: 0, efficiency: 0 });
 
   // Animated counters
@@ -217,22 +208,12 @@ export default function HomeEnhancedCollege() {
   ];
 
   const css = `
-    *, *::before, *::after {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      background: linear-gradient(135deg, #080C14 0%, #0F172A 100%);
-      overflow-x: hidden;
-    }
-
     .home-enhanced {
       min-height: 100vh;
       font-family: 'Sora', sans-serif;
       color: #F0EDE8;
       position: relative;
+      overflow-x: hidden;
     }
 
     .bg-photo {
@@ -726,7 +707,7 @@ export default function HomeEnhancedCollege() {
     /* Features */
     .features-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
       gap: 18px;
     }
 
@@ -822,6 +803,13 @@ export default function HomeEnhancedCollege() {
 
     @media (max-width: 800px) {
       .steps-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    @media (max-width: 540px) {
+      .steps-grid { grid-template-columns: 1fr; }
+      .header { padding: 14px 16px; }
+      .hero { padding: 72px 12px 56px; }
+      .cta-box { padding: 36px 20px; }
     }
 
     .step-card {
@@ -962,7 +950,6 @@ export default function HomeEnhancedCollege() {
 
   return (
     <>
-      <style>{FONTS}</style>
       <style>{css}</style>
 
       <div className="home-enhanced">
@@ -985,20 +972,25 @@ export default function HomeEnhancedCollege() {
         <header className="header">
           <div className="header-left">
             <div className="header-college">
-              <img src="/college-logo.png" alt="BMSIT Logo" className="college-logo-badge" />
-              <span className="header-college-name">BMS Institute of Technology &amp; Management</span>
+              <img
+                src="/college-logo.png"
+                alt="NexusSchedule Logo"
+                className="college-logo-badge"
+                onError={(e) => { e.currentTarget.style.display = "none"; }}
+              />
+              <span className="header-college-name">NexusSchedule</span>
             </div>
             <div className="header-badges">
-              <span className="trust-pill-mini"><span className="trust-pill-mini-dot"></span>Affiliated to VTU</span>
-              <span className="trust-pill-mini"><span className="trust-pill-mini-dot"></span>Autonomous Institution</span>
+              <span className="trust-pill-mini"><span className="trust-pill-mini-dot"></span>AI Scheduling Engine</span>
+              <span className="trust-pill-mini"><span className="trust-pill-mini-dot"></span>Multi-Department &amp; Cluster Ready</span>
             </div>
           </div>
           <div className="nav-buttons">
-            <button className="btn btn-secondary" onClick={() => navigate('/dashboard')}>
-              Dashboard
+            <button className="btn btn-secondary" onClick={() => navigate(isLoggedIn ? '/dashboard' : '/login')}>
+              {isLoggedIn ? "Open Dashboard" : "Sign In"}
             </button>
-            <button className="btn btn-primary" onClick={() => navigate('/admin')}>
-              Admin Portal
+            <button className="btn btn-primary" onClick={() => navigate(isLoggedIn ? '/timetable' : '/login')}>
+              {isLoggedIn ? "Timetable Studio" : "Get Started"}
             </button>
           </div>
         </header>
@@ -1036,19 +1028,31 @@ export default function HomeEnhancedCollege() {
           </section>
         </div>
 
-        {/* Demo Video */}
+        {/* Live Engine Showcase */}
         <div className="container">
           <section className="video-sec">
-            <div className="video-wrap">
-              <video controls poster="/video-poster.jpg">
-                <source src="/demo-video.mp4" type="video/mp4" />
-                Your browser doesn't support embedded video.
-              </video>
+            <div className="video-wrap" style={{ padding: "28px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(200px, 100%), 1fr))", gap: "14px", marginBottom: "18px" }}>
+                {[
+                  { badge: "SOLVER", title: "Zero-Clash Placement", metric: "< 2s", desc: "Validates faculty, labs, rooms, breaks & pinned blocks simultaneously." },
+                  { badge: "ISOLATION", title: "Dept & Cluster Scoped", metric: "RBAC", desc: "Role-scoped dashboards for Admins, Coordinators & Faculty." },
+                  { badge: "EXPORTS", title: "Print, PDF, PNG & Word", metric: "A3 / A4", desc: "Clean single-click exports for section and faculty timetables." },
+                ].map((item) => (
+                  <div key={item.badge} style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.09)", borderRadius: "12px", padding: "18px", textAlign: "left" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
+                      <span style={{ fontSize: "10px", fontWeight: "700", fontFamily: "'JetBrains Mono', monospace", color: "#EAB308", letterSpacing: "0.08em" }}>{item.badge}</span>
+                      <span style={{ fontSize: "12px", fontWeight: "700", fontFamily: "'JetBrains Mono', monospace", color: "#34D399" }}>{item.metric}</span>
+                    </div>
+                    <div style={{ fontSize: "14px", fontWeight: "700", color: "#F0EDE8", marginBottom: "6px" }}>{item.title}</div>
+                    <div style={{ fontSize: "12.5px", color: "#94A3B8", lineHeight: 1.55 }}>{item.desc}</div>
+                  </div>
+                ))}
+              </div>
               <div className="video-caption">
-                <div className="video-caption-icon">▶</div>
+                <div className="video-caption-icon">⊞</div>
                 <div>
-                  <div className="video-caption-title">See it in action</div>
-                  <div className="video-caption-text">A short walkthrough — from importing faculty to exporting a finished timetable.</div>
+                  <div className="video-caption-title">Built for academic scheduling teams</div>
+                  <div className="video-caption-text">Import faculty &amp; subjects via Excel/OCR, configure clusters &amp; batch-split labs, and generate verified timetables.</div>
                 </div>
               </div>
             </div>
@@ -1098,9 +1102,9 @@ export default function HomeEnhancedCollege() {
           <section className="cta">
             <div className="cta-box">
               <h2 className="cta-title">Ready to build your perfect timetable?</h2>
-              <p className="cta-text">Log in as administrator to get started — your data, your rules.</p>
-              <button className="btn btn-primary btn-large" onClick={() => navigate('/admin')}>
-                Admin Login
+              <p className="cta-text">Sign in to your workspace to configure departments, constraints, and schedules.</p>
+              <button className="btn btn-primary btn-large" onClick={() => navigate(isLoggedIn ? '/dashboard' : '/login')}>
+                {isLoggedIn ? "Go to Workspace" : "Sign In"}
               </button>
             </div>
           </section>
@@ -1109,10 +1113,9 @@ export default function HomeEnhancedCollege() {
         {/* Footer */}
         <footer className="footer">
           <div className="container">
-            <p className="footer-college">BMS Institute of Technology &amp; Management, Bengaluru</p>
-            <p className="footer-text">Affiliated to VTU · Autonomous Institution</p>
-            <p className="footer-text">Department of Computer Science &amp; Engineering</p>
-            <p className="footer-text">Developed by Jaul Haq &amp; Avishek Kumar Sah · © 2026</p>
+            <p className="footer-college">NexusSchedule</p>
+            <p className="footer-text">AI-Powered Academic Timetable Generation &amp; Resource Scheduling</p>
+            <p className="footer-text">© 2026 NexusSchedule. All rights reserved.</p>
           </div>
         </footer>
 

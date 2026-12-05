@@ -1,30 +1,23 @@
-import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useEffect, useCallback } from "react";
 import MonitoringDashboard from "../components/MonitoringDashboard";
-import API, { createFacultyLogin, resetUserPassword, getUsers, createUser, updateUserRole, updateUserStatus, updateUserProfile, deleteUser, getFaculty, getSubjects, getSections, getLabs, savedTimetablesAPI, facultyTimetableAPI } from "../services/api";
+import ConfirmationModal from "../components/ConfirmationModal";
+import PageFooterNav from "../components/ui/PageFooterNav";
+import EmptyState from "../components/ui/EmptyState";
+import SkeletonTable from "../components/ui/SkeletonTable";
+import { useToast } from "../components/ui/ToastProvider";
+import { formatApiError } from "../utils/formatters";
+import API, { resetUserPassword, getUsers, updateUserRole, updateUserStatus, updateUserProfile, deleteUser, getFaculty, getSubjects, getSections, getLabs, savedTimetablesAPI, facultyTimetableAPI } from "../services/api";
 import { additionalClassAPI } from "../services/additionalClassApi";
-import { useLocation } from "react-router-dom";
-
-// ✅ ADD THIS HOOK (Auto scroll to top)
-const useScrollToTop = () => {
-  const { pathname } = useLocation();
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
-};
 
 export default function Admin() {
-
-  useScrollToTop();  // ✅ ADD THIS LINE
-  const navigate = useNavigate();
+  const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState("overview");
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [toast, setToast] = useState(null);
   const [users, setUsers] = useState([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [userSearch, setUserSearch] = useState("");
-  const [roleFilter, setRoleFilter] = useState("all"); // "all" | "admin" | "user"
+  const [roleFilter, setRoleFilter] = useState("all"); // "all" | "admin" | "coordinator" | "faculty"
   const [showAddUser, setShowAddUser] = useState(false);
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "faculty", department_id: "", cluster: "", faculty_id: "" });
   const [addingUser, setAddingUser] = useState(false);
@@ -42,17 +35,16 @@ export default function Admin() {
   const [departments, setDepartments] = useState([]);
   const [editDeptId, setEditDeptId] = useState("");
   const [editCluster, setEditCluster] = useState("");
-  const [loginTarget, setLoginTarget] = useState(null);
-  const [loginPassword, setLoginPassword] = useState("");
-  const [creatingLogin, setCreatingLogin] = useState(false);
   const [resetTarget, setResetTarget] = useState(null);
   const [resetPw, setResetPw] = useState("");
   const [resettingPw, setResettingPw] = useState(false);
   const [deptFilter, setDeptFilter] = useState("");
-  const [pendingRole, setPendingRole] = useState("faculty");
-  const [roleSaving, setRoleSaving] = useState(null);
   const [newDept, setNewDept] = useState({ name: "", code: "" });
   const [deptSaving, setDeptSaving] = useState(false);
+  const [deptConfirmTarget, setDeptConfirmTarget] = useState(null);
+  const [deptStatusSaving, setDeptStatusSaving] = useState(false);
+  const [deleteUserTarget, setDeleteUserTarget] = useState(null);
+  const [deletingUser, setDeletingUser] = useState(false);
 
   // ✅ NEW: Overview-tab extras — all pulled from real, existing endpoints
   const [extraStats, setExtraStats] = useState({ coreSubjects: 0, labs: 0, savedTimetables: 0 });
@@ -71,33 +63,22 @@ export default function Admin() {
   });
   const [opLoading, setOpLoading] = useState(true);
 
-  const showToast = (msg, type = "success") => {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 3500);
-  };
-
-  const loadStats = async () => {
+  const loadStats = useCallback(async () => {
     try {
       setLoading(true);
       const response = await API.get("/stats");
       setStats(response.data);
     } catch (err) {
       console.error("Stats error:", err);
-      showToast("Failed to load stats", "error");
+      showToast(formatApiError(err, "Failed to load stats"), "error");
     } finally {
       setLoading(false);
     }
-  };
+  }, [showToast]);
 
-  // ✅ NEW: loads Core Subjects, Labs, Saved Timetables counts, institution
-  // info, and the admin/faculty/user account breakdown — all real data.
-  const loadOverviewExtras = async () => {
+  const loadOverviewExtras = useCallback(async () => {
     setExtraLoading(true);
     try {
-      // ✅ FIXED: uses existing getSubjects()/getInstitutionConfig() service
-      // functions instead of raw fetch, and /saved-timetables/ (the real
-      // endpoint, confirmed in services/api.js) instead of the wrong
-      // /timetables/ path used before.
       const [subjRes, labRes, ttArr, usersRes] = await Promise.all([
         getSubjects().catch(() => ({ data: [] })),
         getLabs().catch(() => ({ data: [] })),
@@ -125,15 +106,11 @@ export default function Admin() {
     } finally {
       setExtraLoading(false);
     }
-  };
+  }, []);
 
-  // ✅ NEW: pulls sections, saved (section) timetables, additional classes,
-  // and faculty snapshots — same API calls your Sections/Timetable/
-  // AdditionalTimetable/FacultyTimetable pages already use.
-  const loadOperationalData = async () => {
+  const loadOperationalData = useCallback(async () => {
     setOpLoading(true);
     try {
-      // ✅ FIXED: uses existing getSections() service function instead of raw fetch
       const [sectionsRes, savedTT, acRes, facTT] = await Promise.all([
         getSections().catch(() => ({ data: [] })),
         savedTimetablesAPI.getAll().catch(() => []),
@@ -143,8 +120,6 @@ export default function Admin() {
 
       const sections = sectionsRes.data || [];
       const timetables = (savedTT || []).filter(tt => !tt.is_archived);
-      // Only section-type saves count toward "scheduled" — matches the
-      // filtering AdditionalTimetable.jsx already does for this data.
       const sectionTimetables = timetables.filter(tt => tt.type !== "faculty" && tt.section_id);
       const scheduledSectionIds = new Set(sectionTimetables.map(tt => String(tt.section_id)));
 
@@ -175,7 +150,7 @@ export default function Admin() {
     } finally {
       setOpLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadStats();
@@ -183,51 +158,40 @@ export default function Admin() {
     loadOperationalData();
     getFaculty().then(res => setFacultyList(res.data || [])).catch(() => {});
     API.get("/departments", { params: { include_inactive: true } }).then(res => setDepartments(res.data || [])).catch(() => { });
-  }, []);
+  }, [loadStats, loadOverviewExtras, loadOperationalData]);
 
-  const loadUsers = async () => {
+  const loadUsers = useCallback(async () => {
     try {
       setUsersLoading(true);
       const res = await getUsers();
       setUsers(res.data || []);
     } catch (err) {
       console.error("Users error:", err);
-      showToast("Failed to load users", "error");
+      showToast(formatApiError(err, "Failed to load users"), "error");
     } finally {
       setUsersLoading(false);
     }
-  };
+  }, [showToast]);
 
   useEffect(() => {
     if (activeTab === "users") loadUsers();
-  }, [activeTab]);
+  }, [activeTab, loadUsers]);
 
-  const handleAddUser = async () => {
-    if (!newUser.name.trim() || !newUser.email.trim() || !newUser.password) {
-      showToast("Fill in all fields", "error");
-      return;
-    }
-    if (newUser.role === "faculty" && !newUser.faculty_id) {
-      showToast("Select which faculty this account belongs to", "error");
-      return;
-    }
-    setAddingUser(true);
-    try {
-      await createUser({
-        ...newUser,
-        faculty_id: (newUser.role === "faculty" || newUser.role === "admin") && newUser.faculty_id ? Number(newUser.faculty_id) : null,
-      });
-      showToast(`✅ ${newUser.role === "admin" ? "Admin" : newUser.role === "faculty" ? "Faculty" : "User"} account created`);
-      setNewUser({ name: "", email: "", password: "", role: "user", faculty_id: "" });
-      setShowAddUser(false);
-      loadUsers();
-      loadOverviewExtras();
-    } catch (err) {
-      showToast(err.response?.data?.detail || "Failed to create user", "error");
-    } finally {
-      setAddingUser(false);
-    }
-  };
+  useEffect(() => {
+    const anyModalOpen = !!(showAddUser || editUser || resetTarget || deleteUserTarget || resendConfirmTarget || credModal);
+    if (!anyModalOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      if (!addingUser) setShowAddUser(false);
+      if (!savingEdit) setEditUser(null);
+      if (!resettingPw) setResetTarget(null);
+      if (!deletingUser) setDeleteUserTarget(null);
+      if (!resendingCreds) setResendConfirmTarget(null);
+      setCredModal(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showAddUser, editUser, resetTarget, deleteUserTarget, resendConfirmTarget, credModal, addingUser, savingEdit, resettingPw, deletingUser, resendingCreds]);
 
   const openEditModal = (user) => {
     setEditUser(user);
@@ -236,57 +200,6 @@ export default function Admin() {
     setEditFacultyId(user.faculty_id ? String(user.faculty_id) : "");
     setEditDeptId(user.department_id ? String(user.department_id) : "");
     setEditCluster(user.cluster ? String(user.cluster) : "");
-  };
-
-  const handleCreateLogin = async () => {
-    if (!loginTarget) return;
-    if (!loginPassword || loginPassword.length < 6) {
-      showToast("Password must be at least 6 characters", "error");
-      return;
-    }
-    setCreatingLogin(true);
-    try {
-      await createFacultyLogin(loginTarget.id, loginPassword);
-      if (pendingRole && pendingRole !== "faculty") {
-        const fresh = (await getUsers()).data || [];
-        const nu = fresh.find(x => x.faculty_id === loginTarget.id);
-        if (nu) {
-          const isCoord = pendingRole === "coordinator";
-          await updateUserRole(nu.id, pendingRole, loginTarget.id, isCoord ? Number(loginTarget.department_id) : null, isCoord ? Number(loginTarget.cluster) : null);
-        }
-      }
-      showToast(`✅ Login created for ${loginTarget.name}`);
-      setLoginTarget(null);
-      setLoginPassword("");
-      loadUsers();
-      loadOverviewExtras();
-    } catch (err) {
-      showToast(err.response?.data?.detail || "Failed to create login", "error");
-    } finally {
-      setCreatingLogin(false);
-    }
-  };
-
-  const handleRoleChange = async (f, u, role) => {
-    if (!role) return;
-    if (role === "coordinator" && (!f.department_id || !f.cluster)) {
-      showToast("Set this faculty's department and cluster on the Faculty page first", "error");
-      return;
-    }
-    if (!u) { setPendingRole(role); setLoginTarget(f); setLoginPassword(""); return; }
-    if (role === u.role) return;
-    setRoleSaving(u.id);
-    try {
-      const isCoord = role === "coordinator";
-      await updateUserRole(u.id, role, f.id, isCoord ? Number(f.department_id) : null, isCoord ? Number(f.cluster) : null);
-      showToast(`✅ ${f.name} is now ${role}`);
-      loadUsers();
-      loadOverviewExtras();
-    } catch (err) {
-      showToast(err.response?.data?.detail || "Failed to change role", "error");
-    } finally {
-      setRoleSaving(null);
-    }
   };
 
   const handleAddDepartment = async () => {
@@ -301,23 +214,32 @@ export default function Admin() {
       const res = await API.get("/departments", { params: { include_inactive: true } });
       setDepartments(res.data || []);
     } catch (err) {
-      showToast(err.response?.data?.detail || "Failed to add department", "error");
+      showToast(formatApiError(err, "Failed to add department"), "error");
     } finally {
       setDeptSaving(false);
     }
   };
 
-  const handleDepartmentStatus = async (d) => {
+  const handleDepartmentStatus = (d) => {
+    setDeptConfirmTarget(d);
+  };
+
+  const confirmDepartmentStatus = async () => {
+    const d = deptConfirmTarget;
+    if (!d) return;
     const activate = d.is_active === false;
-    if (!window.confirm(`${activate ? "Reactivate" : "Deactivate"} department ${d.code}? Existing data will be preserved.`)) return;
+    setDeptStatusSaving(true);
     try {
       if (activate) await API.patch(`/departments/${d.id}/status`, { is_active: true });
       else await API.delete(`/departments/${d.id}`);
       showToast(`Department ${d.code} ${activate ? "reactivated" : "deactivated"}`);
+      setDeptConfirmTarget(null);
       const res = await API.get("/departments", { params: { include_inactive: true } });
       setDepartments(res.data || []);
     } catch (err) {
-      showToast(err.response?.data?.detail || "Failed to update department status", "error");
+      showToast(formatApiError(err, "Failed to update department status"), "error");
+    } finally {
+      setDeptStatusSaving(false);
     }
   };
 
@@ -472,9 +394,6 @@ export default function Admin() {
     }
   };
 
-  const [deleteUserTarget, setDeleteUserTarget] = useState(null);
-  const [deletingUser, setDeletingUser] = useState(false);
-
   const handleDeleteUser = async () => {
     if (!deleteUserTarget) return;
     setDeletingUser(true);
@@ -517,34 +436,27 @@ export default function Admin() {
     { key: "savedTimetables", label: "Saved Timetables", icon: "📅", color: "#3B82F6", tag: "SCHEDULES" },
   ];
 
-  const quickLinks = [
-    { label: "Faculty", icon: "👤", path: "/faculty" },
-    { label: "Subjects", icon: "📖", path: "/subjects" },
-    { label: "Sections", icon: "📚", path: "/sections" },
-    { label: "Rooms", icon: "🏫", path: "/rooms" },
-    { label: "Labs", icon: "🔬", path: "/labs" },
-    { label: "Timetable", icon: "📅", path: "/timetable" },
-  ];
-
   const inputSt = {
     width: "100%", padding: "12px 14px", borderRadius: "8px",
     background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)",
-    color: "#F0EDE8", fontSize: "14px", outline: "none",
+    color: "#F0EDE8", fontSize: "14px",
     fontFamily: "Sora, sans-serif", boxSizing: "border-box",
   };
 
   const modalOverlaySt = {
-    position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
+    position: "fixed", inset: 0,
     background: "rgba(0,0,0,0.7)", backdropFilter: "blur(8px)",
-    display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999
+    display: "flex", alignItems: "center", justifyContent: "center",
+    padding: "16px", zIndex: 9999
   };
 
   const modalCardSt = (borderColor = "rgba(255,255,255,0.1)") => ({
-    background: "rgba(255,255,255,0.08)",
+    background: "rgba(15,23,42,0.96)",
     backdropFilter: "blur(30px)",
     WebkitBackdropFilter: "blur(30px)",
     border: `1px solid ${borderColor}`,
-    borderRadius: "16px", padding: "32px", maxWidth: "420px", width: "90%",
+    borderRadius: "16px", padding: "28px", maxWidth: "440px", width: "100%",
+    maxHeight: "90vh", overflowY: "auto",
     boxShadow: "0 20px 60px rgba(0,0,0,0.5)",
     animation: "fadeInUp 0.25s ease"
   });
@@ -566,29 +478,11 @@ export default function Admin() {
   };
 
   return (
-    <div style={{ minHeight: "100vh", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", padding: "24px 32px 0", fontFamily: "Sora, sans-serif", color: "#F0EDE8" }}>
+    <div style={{ minHeight: "100vh", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", padding: "clamp(16px, 3vw, 24px) clamp(14px, 3vw, 32px) 0", fontFamily: "Sora, sans-serif", color: "#F0EDE8" }}>
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
-        @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-        @keyframes slideIn { from { transform: translateX(100%); } to { transform: translateX(0); } }
         .admin-card:hover { transform: translateY(-4px); box-shadow: 0 12px 40px rgba(234,179,8,0.15); }
         .admin-tab:hover { border-color: rgba(255,255,255,0.18) !important; color: #F0EDE8 !important; }
-        .quick-link:hover { border-color: rgba(234,179,8,0.35) !important; background: rgba(234,179,8,0.08) !important; color: #EAB308 !important; transform: translateY(-2px); }
       `}</style>
-
-      {/* Toast Notification */}
-      {toast && (
-        <div style={{
-          position: "fixed", top: "20px", right: "20px", zIndex: 9999,
-          padding: "12px 22px", borderRadius: "10px",
-          background: toast.type === "error" ? "#DC2626" : "#059669",
-          color: "#fff", fontSize: "13px", fontWeight: "600",
-          boxShadow: "0 8px 32px rgba(0,0,0,0.5)",
-          animation: "slideIn 0.3s ease"
-        }}>
-          {toast.type === "success" ? "✅" : "❌"} {toast.msg}
-        </div>
-      )}
 
       {/* Header */}
       <div style={{ marginBottom: "20px", animation: "fadeInUp 0.5s ease" }}>
@@ -963,7 +857,7 @@ export default function Admin() {
             </div>
           </div>
 
-          <div style={{ display: "flex", gap: "8px", marginBottom: "20px" }}>
+          <div style={{ display: "flex", gap: "8px", marginBottom: "20px", flexWrap: "wrap" }}>
             {[
               { key: "all", label: "All" },
               { key: "admin", label: "Admins" },
@@ -989,9 +883,9 @@ export default function Admin() {
 
 
           {usersLoading ? (
-            <p style={{ color: "#64748B", fontSize: "13px" }}>Loading users…</p>
+            <SkeletonTable rows={5} columns={6} />
           ) : users.length === 0 ? (
-            <p style={{ color: "#64748B", fontSize: "13px" }}>No users found.</p>
+            <EmptyState icon="👥" title="No users found" description="Create your first admin, coordinator, or faculty account using ＋ Add User." />
           ) : (
             (() => {
               const searched = users.filter(u =>
@@ -1011,9 +905,15 @@ export default function Admin() {
                   " · " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
               };
 
-              const renderTable = (list, emptyLabel) => (
-                list.length === 0 ? (
-                  <p style={{ color: "#64748B", fontSize: "12px", padding: "8px 0 20px" }}>{emptyLabel}</p>
+              const renderTable = (rowsList) => (
+                rowsList.length === 0 ? (
+                  <EmptyState
+                    icon="🔎"
+                    title="No users match your filters"
+                    description="Adjust your search term, department, or role filter."
+                    actionLabel="Clear Filters"
+                    onAction={() => { setUserSearch(""); setDeptFilter(""); setRoleFilter("all"); }}
+                  />
                 ) : (
                   <div style={{ overflowX: "auto", marginBottom: "28px" }}>
                     <table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -1022,14 +922,14 @@ export default function Admin() {
                           {["Name", "Email", "Dept", "Cluster", "Role", "Status", "Joined", "Actions"].map(h => (
                             <th key={h} style={{
                               textAlign: "left", padding: "10px 12px", fontSize: "10px",
-                              color: "#64748B", fontFamily: "JetBrains Mono, monospace",
+                              color: "#94A3B8", fontFamily: "JetBrains Mono, monospace",
                               letterSpacing: "1.2px", textTransform: "uppercase", fontWeight: "700",
                             }}>{h}</th>
                           ))}
                         </tr>
                       </thead>
                       <tbody>
-                        {list.map(u => (
+                        {rowsList.map(u => (
                           <tr key={u.id} style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
                             <td style={{ padding: "12px", fontSize: "13px", color: "#F0EDE8" }}>
                               {u.name || "—"}
@@ -1061,7 +961,7 @@ export default function Admin() {
                               {formatJoined(u.created_at)}
                             </td>
                             <td style={{ padding: "12px" }}>
-                              <div style={{ display: "flex", gap: "8px" }}>
+                              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                                 <button
                                   onClick={() => setResendConfirmTarget(u)}
                                   style={{
@@ -1128,7 +1028,7 @@ export default function Admin() {
 
               return (
                 <>
-                  {renderTable(list, "No users match.")}
+                  {renderTable(list)}
                 </>
               );
             })()
@@ -1321,45 +1221,6 @@ export default function Admin() {
                 background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)",
                 color: "#94A3B8", fontSize: "13px", fontWeight: "600",
                 cursor: "pointer", transition: "all 0.2s", fontFamily: "Sora, sans-serif"
-              }}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Create Faculty Login Modal */}
-      {loginTarget && (
-        <div style={modalOverlaySt} onClick={() => setLoginTarget(null)}>
-          <div onClick={(e) => e.stopPropagation()} style={modalCardSt("rgba(168,85,247,0.3)")}>
-            <h3 style={{ margin: "0 0 6px", fontSize: "18px", fontWeight: "700", color: "#A855F7" }}>
-              🔑 Create Login
-            </h3>
-            <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#64748B" }}>
-              {loginTarget.name} · {loginTarget.email}
-            </p>
-            <label style={{ display: "block", fontSize: "10px", color: "#64748B", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.8px", fontWeight: "700" }}>First Password</label>
-            <input
-              type="text" value={loginPassword}
-              onChange={(e) => setLoginPassword(e.target.value)}
-              placeholder="At least 6 characters"
-              style={{ ...inputSt, marginBottom: "24px" }}
-            />
-            <div style={{ display: "flex", gap: "12px" }}>
-              <button onClick={handleCreateLogin} disabled={creatingLogin} style={{
-                flex: 1, padding: "12px", borderRadius: "10px",
-                background: "#A855F7", border: "none", color: "#FFF", fontSize: "13px", fontWeight: "700",
-                cursor: creatingLogin ? "not-allowed" : "pointer", opacity: creatingLogin ? 0.6 : 1,
-                fontFamily: "Sora, sans-serif",
-              }}>
-                {creatingLogin ? "Creating…" : "Create Login"}
-              </button>
-              <button onClick={() => setLoginTarget(null)} style={{
-                flex: 1, padding: "12px", borderRadius: "10px",
-                background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)",
-                color: "#94A3B8", fontSize: "13px", fontWeight: "600",
-                cursor: "pointer", fontFamily: "Sora, sans-serif"
               }}>
                 Cancel
               </button>
@@ -1593,35 +1454,22 @@ export default function Admin() {
         </div>
       )}
 
-      {/* Navigation Buttons — corner arrow, matches Faculty/Sections/Timetable. Admin is the last page, so only "Previous" is shown. */}
-      <div style={{
-        display: 'flex',
-        justifyContent: 'flex-start',
-        padding: '20px 0 24px'
-      }}>
-        <button
-          onClick={() => navigate('/faculty-timetable')}
-          title="Previous: Faculty Timetable"
-          style={{
-            width: '38px',
-            height: '38px',
-            backgroundColor: 'rgba(92,96,112,0.1)',
-            color: '#94A3B8',
-            border: '1px solid rgba(92,96,112,0.25)',
-            borderRadius: '8px',
-            fontSize: '16px',
-            fontWeight: '600',
-            cursor: 'pointer',
-            fontFamily: 'Sora, sans-serif',
-            transition: 'all 0.2s',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}
-        >
-          ←
-        </button>
-      </div>
+      <ConfirmationModal
+        isOpen={!!deptConfirmTarget}
+        title={`${deptConfirmTarget?.is_active === false ? "Reactivate" : "Deactivate"} Department ${deptConfirmTarget?.code || ""}?`}
+        message="Existing department data (faculty, subjects, sections, and saved timetables) will be preserved."
+        confirmText={deptConfirmTarget?.is_active === false ? "Reactivate" : "Deactivate"}
+        isDangerous={deptConfirmTarget?.is_active !== false}
+        loading={deptStatusSaving}
+        onConfirm={confirmDepartmentStatus}
+        onCancel={() => !deptStatusSaving && setDeptConfirmTarget(null)}
+      />
+
+      <PageFooterNav
+        prevTo="/faculty-timetable"
+        prevLabel="Faculty Timetable"
+        padding="20px 0 24px"
+      />
     </div>
   );
 }

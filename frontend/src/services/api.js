@@ -134,7 +134,7 @@ export const bulkImportLabs = async (records) => {
 
 const savedTimetableCacheContext = () => {
   let user = {};
-  try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch { }
+  try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch { user = {}; }
   const workspace = user.workspace_id ?? "legacy";
   const owner = user.role === "admin"
     ? `admin:${user.id ?? user.email ?? "anonymous"}`

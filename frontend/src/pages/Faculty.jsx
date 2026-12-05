@@ -12,46 +12,21 @@
  * ─────────────────────────────────────────────────────────────
  */
 
-import { useEffect, useState, useRef } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useState, useRef, useCallback } from "react";
 import API from "../services/api";
 import OCRTableUpload from "../components/OCRTableUpload";
 import QuickReset from "../components/QuickReset";
-
-// Auto scroll to top
-const useScrollToTop = () => {
-  const { pathname } = useLocation();
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
-};
-
-/* ── inject fonts once ── */
-const injectFonts = () => {
-  if (document.getElementById("fac-fonts")) return;
-  const l = document.createElement("link");
-  l.id = "fac-fonts"; l.rel = "stylesheet";
-  l.href = "https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap";
-  document.head.appendChild(l);
-
-  const s = document.createElement("style");
-  s.textContent = `
-    @keyframes slideDown { from{opacity:0;transform:translateY(-8px)} to{opacity:1;transform:translateY(0)} }
-    @keyframes fadeIn    { from{opacity:0} to{opacity:1} }
-    .fac-row { transition: background 0.15s; }
-    .fac-row:hover { background: rgba(255,255,255,0.04) !important; }
-    .fac-btn:hover { transform: translateY(-1px); filter: brightness(1.12); }
-    .fac-input:focus { border-color: rgba(234,179,8,0.5) !important; outline: none; }
-  `;
-  document.head.appendChild(s);
-};
+import ConfirmationModal from "../components/ConfirmationModal";
+import PageFooterNav from "../components/ui/PageFooterNav";
+import EmptyState from "../components/ui/EmptyState";
+import SkeletonTable from "../components/ui/SkeletonTable";
+import { useToast } from "../components/ui/ToastProvider";
+import { formatApiError, readStoredUser } from "../utils/formatters";
 
 export default function Faculty() {
-  injectFonts();
-  useScrollToTop();
-  const navigate = useNavigate();
+  const { showToast: toast$ } = useToast();
 
-  const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const me = readStoredUser();
   const role = me.role || localStorage.getItem("userRole");
   const isAdmin = role === "admin";
   const isCoordinator = role === "coordinator";
@@ -68,11 +43,10 @@ export default function Faculty() {
   const [search, setSearch] = useState("");
   const [filterDept, setFilterDept] = useState("");
   const [filterCluster, setFilterCluster] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [toast, setToast] = useState(null);
+  const [loading, setLoading] = useState(true);
 
   /* add form */
-  const [form, setForm] = useState({ name: "", designation: "", subjects: "", workload: "", labs: "", email: "", phone: "", department_id: me.department_id ?? "", cluster: me.cluster ?? "" });
+  const [form, setForm] = useState({ name: "", designation: "", subjects: "", workload: "", labs: "", department_id: me.department_id ?? "", cluster: me.cluster ?? "" });
   const [formErr, setFormErr] = useState({});
 
   /* delete modal */
@@ -87,30 +61,24 @@ export default function Faculty() {
   const [editingCell, setEditingCell] = useState(null); // { id, field }
   const [editValue, setEditValue] = useState("");
 
-  /* ── helpers ── */
-  const toast$ = (msg, type = "success") => {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 3000);
-  };
-
   /* ── load ── */
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await API.get("/faculty");
       setFaculty(res.data || []);
     } catch (err) {
       console.error("Load Error:", err);
-      toast$("Failed to load faculty list", "error");
+      toast$(formatApiError(err, "Failed to load faculty list"), "error");
     } finally {
       setLoading(false);
     }
-  };
+  }, [toast$]);
 
   useEffect(() => {
     load();
     API.get("/departments").then(r => setDepartments(r.data || [])).catch(() => { });
-  }, []);
+  }, [load]);
 
   /* ── filtered list ── */
   const filtered = faculty.filter(f => {
@@ -156,12 +124,12 @@ export default function Faculty() {
         cluster: Number(form.cluster),
       });
       setFaculty(prev => [...prev, res.data]);
-      setForm(p => ({ name: "", designation: "", subjects: "", workload: "", labs: "", email: "", phone: "", department_id: p.department_id, cluster: p.cluster }));
+      setForm(p => ({ name: "", designation: "", subjects: "", workload: "", labs: "", department_id: p.department_id, cluster: p.cluster }));
       setFormErr({});
       toast$(`✓ ${form.name} added successfully`);
     } catch (err) {
       console.error("Add Error:", err.response?.data);
-      toast$(err.response?.data?.detail || "Error adding faculty", "error");
+      toast$(formatApiError(err, "Error adding faculty"), "error");
     }
   };
 
@@ -196,7 +164,14 @@ export default function Faculty() {
     if (savingRef.current) return;
     const value = editValue.trim();
     setEditingCell(null);
-    if (!value) return;
+    if (!value) {
+      toast$("Value cannot be empty", "error");
+      return;
+    }
+    if (field === "workload" && (Number.isNaN(Number(value)) || Number(value) < 1)) {
+      toast$("Workload must be a positive number", "error");
+      return;
+    }
 
     const item = faculty.find(f => f.id === faculty_id);
     if (!item) return;
@@ -219,7 +194,7 @@ export default function Faculty() {
       toast$("✓ Updated");
     } catch (err) {
       console.error("Update Error:", err.response?.data);
-      toast$(err.response?.data?.detail || "Update failed", "error");
+      toast$(formatApiError(err, "Update failed"), "error");
       load(); // revert on error
     } finally {
       savingRef.current = false;
@@ -232,7 +207,7 @@ export default function Faculty() {
       setFaculty(prev => prev.map(f => f.id === id ? { ...f, ...patch } : f));
       toast$("✓ Updated");
     } catch (err) {
-      toast$(err.response?.data?.detail || "Update failed", "error");
+      toast$(formatApiError(err, "Update failed"), "error");
       setClusterVersion(v => v + 1);
     }
   };
@@ -267,85 +242,24 @@ export default function Faculty() {
       background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)",
       minHeight: "100vh",
       color: "#F0EDE8",
-      padding: "24px 32px 0",
+      padding: "clamp(16px, 3vw, 24px) clamp(14px, 3vw, 32px) 0",
     }}>
+      <style>{`
+        .fac-row { transition: background 0.15s; }
+        .fac-row:hover { background: rgba(255,255,255,0.04) !important; }
+        .fac-btn:hover { transform: translateY(-1px); filter: brightness(1.12); }
+        .fac-input:focus { border-color: rgba(234,179,8,0.5) !important; }
+      `}</style>
 
-      {/* ── Toast ── */}
-      {toast && (
-        <div style={{
-          position: "fixed", top: "20px", right: "20px", zIndex: 9999,
-          padding: "12px 22px", borderRadius: "10px",
-          fontWeight: "600", fontSize: "13px",
-          background: toast.type === "error" ? "#DC2626" : "#059669",
-          color: "#fff",
-          boxShadow: "0 8px 32px rgba(0,0,0,0.5)",
-          animation: "slideDown 0.3s ease",
-        }}>
-          {toast.msg}
-        </div>
-      )}
-
-      {/* ── Delete Confirmation Modal ── */}
-      {deleteModal && (
-        <div style={{
-          position: "fixed", inset: 0, zIndex: 9998,
-          background: "rgba(0,0,0,0.7)",
-          display: "flex", alignItems: "center", justifyContent: "center",
-          animation: "fadeIn 0.2s ease",
-        }}>
-          <div style={{
-            background: "rgba(255,255,255,0.08)",
-            backdropFilter: "blur(30px)",
-            WebkitBackdropFilter: "blur(30px)",
-            border: "1px solid rgba(220,38,38,0.3)",
-            borderRadius: "16px",
-            padding: "28px 32px",
-            textAlign: "center",
-            minWidth: "300px",
-            boxShadow: "0 20px 60px rgba(0,0,0,0.5)",
-            animation: "slideDown 0.25s ease",
-          }}>
-            <div style={{ fontSize: "32px", marginBottom: "10px" }}>🗑️</div>
-            <div style={{
-              fontFamily: "Sora, sans-serif",
-              fontSize: "16px", fontWeight: "700", color: "#F0EDE8",
-              marginBottom: "8px",
-            }}>Delete Faculty?</div>
-            <div style={{ fontSize: "13px", color: "#94A3B8", marginBottom: "20px" }}>
-              <span style={{ color: "#EAB308", fontWeight: "600" }}>{deleteModal.name}</span>
-              {" "}will be permanently removed.
-            </div>
-            <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
-              <button
-                className="fac-btn"
-                onClick={confirmDelete}
-                style={{
-                  padding: "8px 20px",
-                  background: "linear-gradient(135deg,#DC2626,#B91C1C)",
-                  color: "#fff", border: "none", borderRadius: "8px",
-                  cursor: "pointer", fontWeight: "700", fontSize: "13px",
-                  boxShadow: "0 4px 14px rgba(220,38,38,0.4)",
-                  transition: "all 0.2s",
-                }}>
-                Delete
-              </button>
-              <button
-                className="fac-btn"
-                onClick={() => setDeleteModal(null)}
-                style={{
-                  padding: "8px 20px",
-                  background: "rgba(255,255,255,0.06)",
-                  color: "#94A3B8", border: "1px solid rgba(255,255,255,0.1)",
-                  borderRadius: "8px", cursor: "pointer",
-                  fontWeight: "600", fontSize: "13px",
-                  transition: "all 0.2s",
-                }}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmationModal
+        isOpen={!!deleteModal}
+        title="Delete Faculty?"
+        message={deleteModal ? `${deleteModal.name} will be permanently removed.` : ""}
+        confirmText="Delete"
+        isDangerous
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleteModal(null)}
+      />
 
       {/* ── Page Header ── */}
       <div style={{ marginBottom: "20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
@@ -560,7 +474,7 @@ export default function Faculty() {
               onChange={e => setSearch(e.target.value)}
               style={{
                 ...inputSt,
-                width: "260px",
+                width: "min(260px, 100%)",
                 background: "rgba(255,255,255,0.04)",
               }}
             />
@@ -586,14 +500,20 @@ export default function Faculty() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="9" style={{ padding: "40px", textAlign: "center", color: "#64748B" }}>
-                    Loading…
+                  <td colSpan="9" style={{ padding: "12px 16px" }}>
+                    <SkeletonTable rows={5} columns={6} />
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan="9" style={{ padding: "40px", textAlign: "center", color: "#64748B" }}>
-                    {search ? `No results for "${search}"` : "No faculty added yet"}
+                  <td colSpan="9">
+                    <EmptyState
+                      icon="👤"
+                      title={search || filterDept || filterCluster ? "No matching faculty found" : "No faculty added yet"}
+                      description={search || filterDept || filterCluster ? "Try clearing your search term or filters." : "Add faculty above or use 📷 Import."}
+                      actionLabel={search || filterDept || filterCluster ? "Clear Filters" : undefined}
+                      onAction={search || filterDept || filterCluster ? () => { setSearch(""); setFilterDept(""); setFilterCluster(""); } : undefined}
+                    />
                   </td>
                 </tr>
               ) : (
@@ -741,62 +661,13 @@ export default function Faculty() {
         />
       )}
 
-      {/* ── Navigation Buttons — corner arrows, matches Structure page ── */}
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        padding: '20px 0 24px',
-        gap: '20px'
-      }}>
-        <button
-          className="fac-btn"
-          onClick={() => navigate('/structure')}
-          title="Previous: Structure"
-          style={{
-            width: '38px',
-            height: '38px',
-            backgroundColor: 'rgba(92,96,112,0.1)',
-            color: '#94A3B8',
-            border: '1px solid rgba(92,96,112,0.25)',
-            borderRadius: '8px',
-            fontSize: '16px',
-            fontWeight: '600',
-            cursor: 'pointer',
-            fontFamily: "Sora, sans-serif",
-            transition: 'all 0.2s',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}
-        >
-          ←
-        </button>
-
-        <button
-          className="fac-btn"
-          onClick={() => navigate('/subjects')}
-          title="Next: Subjects"
-          style={{
-            width: '38px',
-            height: '38px',
-            backgroundColor: '#EAB308',
-            color: '#0A0C12',
-            border: 'none',
-            borderRadius: '8px',
-            fontSize: '16px',
-            fontWeight: '700',
-            cursor: 'pointer',
-            fontFamily: "Sora, sans-serif",
-            transition: 'all 0.2s',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}
-        >
-          →
-        </button>
-      </div>
-
+      <PageFooterNav
+        prevTo="/structure"
+        prevLabel="Structure"
+        nextTo="/subjects"
+        nextLabel="Subjects"
+        padding="20px 0 24px"
+      />
     </div>
   );
 }

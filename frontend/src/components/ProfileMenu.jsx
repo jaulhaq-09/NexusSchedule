@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import API from "../services/api";
+import { readStoredUser } from "../utils/formatters";
 
 const ROLE_LABEL = { admin: "ADMIN", coordinator: "COORDINATOR", faculty: "FACULTY", user: "USER" };
 
-const readUser = () => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } };
+const readUser = readStoredUser;
 
 const initials = (name, email) => {
     const src = (name || email || "?").trim();
@@ -44,8 +45,8 @@ const Avatar = ({ photo, label, size }) => (
     </div>
 );
 
-const labelSt = { display: "block", fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "6px" };
-const inputSt = { width: "100%", boxSizing: "border-box", padding: "10px 12px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "8px", color: "#F0EDE8", fontSize: "13px", fontFamily: "Sora, sans-serif", outline: "none" };
+const labelSt = { display: "block", fontSize: "10px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "6px" };
+const inputSt = { width: "100%", boxSizing: "border-box", padding: "10px 12px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "8px", color: "#F0EDE8", fontSize: "13px", fontFamily: "Sora, sans-serif" };
 
 export default function ProfileMenu({ onLogout }) {
     const [open, setOpen] = useState(false);
@@ -72,6 +73,18 @@ export default function ProfileMenu({ onLogout }) {
             setDeptName(d ? d.name : "");
         }).catch(() => { });
     }, [user.department_id]);
+
+    useEffect(() => {
+        if (!open && !editing) return undefined;
+        const onKey = (e) => {
+            if (e.key === "Escape") {
+                setOpen(false);
+                setEditing(false);
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [open, editing]);
 
     const openEdit = () => {
         setName(user.name || ""); setEditPhone(phone); setEditPhoto(photo); setErr("");
@@ -106,7 +119,6 @@ export default function ProfileMenu({ onLogout }) {
 
     const email = user.email || localStorage.getItem("userEmail") || "";
     const label = initials(user.name, email);
-    const firstName = (user.name || email).split(/\s+/)[0];
     const role = localStorage.getItem("userRole") || user.role || "user";
 
     const row = { display: "flex", alignItems: "center", gap: "12px", width: "100%", padding: "12px 14px", background: "none", border: "none", cursor: "pointer", textAlign: "left", fontFamily: "Sora,sans-serif" };
@@ -114,18 +126,29 @@ export default function ProfileMenu({ onLogout }) {
 
     return (
         <div style={{ position: "relative" }}>
-            <button onClick={() => setOpen(v => !v)} style={{ display: "flex", alignItems: "center", gap: "10px", background: "none", border: "none", cursor: "pointer", padding: 0, fontFamily: "Sora,sans-serif" }}>
+            <button
+                type="button"
+                aria-label="Open profile menu"
+                aria-expanded={open}
+                aria-haspopup="menu"
+                onClick={() => setOpen(v => !v)}
+                style={{ display: "flex", alignItems: "center", gap: "10px", background: "none", border: "none", cursor: "pointer", padding: "2px", borderRadius: "999px", fontFamily: "Sora,sans-serif" }}
+            >
                 <Avatar photo={photo} label={label} size={34} />
             </button>
 
             {open && (
                 <>
                     <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 998 }} />
-                    <div style={{
-                        position: "absolute", top: "46px", right: 0, zIndex: 999, width: "300px", borderRadius: "14px",
-                        background: "rgba(20,22,30,0.98)", backdropFilter: "blur(20px)", border: "1px solid rgba(255,255,255,0.1)",
-                        boxShadow: "0 12px 40px rgba(0,0,0,0.5)", overflow: "hidden", fontFamily: "Sora,sans-serif",
-                    }}>
+                    <div
+                        role="menu"
+                        style={{
+                            position: "absolute", top: "46px", right: 0, zIndex: 999,
+                            width: "min(300px, calc(100vw - 24px))", borderRadius: "14px",
+                            background: "rgba(20,22,30,0.98)", backdropFilter: "blur(20px)", border: "1px solid rgba(255,255,255,0.1)",
+                            boxShadow: "0 12px 40px rgba(0,0,0,0.5)", overflow: "hidden", fontFamily: "Sora,sans-serif",
+                        }}
+                    >
                         <div style={{ display: "flex", alignItems: "center", gap: "12px", padding: "16px" }}>
                             <Avatar photo={photo} label={label} size={52} />
                             <div style={{ minWidth: 0 }}>
@@ -172,25 +195,31 @@ export default function ProfileMenu({ onLogout }) {
             )}
 
             {editing && (
-                <div onClick={() => setEditing(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", backdropFilter: "blur(8px)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}>
-                    <div onClick={e => e.stopPropagation()} style={{ width: "100%", maxWidth: "400px", background: "rgba(20,22,30,0.98)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "16px", padding: "24px", boxShadow: "0 24px 80px rgba(0,0,0,0.5)", fontFamily: "Sora,sans-serif" }}>
-                        <h3 style={{ margin: "0 0 18px", fontSize: "16px", fontWeight: "700", color: "#F0EDE8" }}>Edit profile</h3>
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="profile-edit-title"
+                    onClick={() => setEditing(false)}
+                    style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", backdropFilter: "blur(8px)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}
+                >
+                    <div onClick={e => e.stopPropagation()} style={{ width: "100%", maxWidth: "400px", maxHeight: "90vh", overflowY: "auto", background: "rgba(20,22,30,0.98)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "16px", padding: "24px", boxShadow: "0 24px 80px rgba(0,0,0,0.5)", fontFamily: "Sora,sans-serif" }}>
+                        <h3 id="profile-edit-title" style={{ margin: "0 0 18px", fontSize: "16px", fontWeight: "700", color: "#F0EDE8" }}>Edit profile</h3>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "14px", marginBottom: "18px" }}>
                             <Avatar photo={editPhoto} label={initials(name, email)} size={64} />
                             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                                 <input ref={fileRef} type="file" accept="image/*" onChange={pickPhoto} style={{ display: "none" }} />
-                                <button onClick={() => fileRef.current.click()} style={{ padding: "8px 14px", borderRadius: "8px", background: "rgba(234,179,8,0.1)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", cursor: "pointer", fontSize: "12px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}>Upload photo</button>
-                                {editPhoto && <button onClick={() => setEditPhoto("")} style={{ padding: "8px 14px", borderRadius: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#94A3B8", cursor: "pointer", fontSize: "12px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}>Remove</button>}
+                                <button type="button" onClick={() => fileRef.current.click()} style={{ padding: "8px 14px", borderRadius: "8px", background: "rgba(234,179,8,0.1)", border: "1px solid rgba(234,179,8,0.3)", color: "#EAB308", cursor: "pointer", fontSize: "12px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}>Upload photo</button>
+                                {editPhoto && <button type="button" onClick={() => setEditPhoto("")} style={{ padding: "8px 14px", borderRadius: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#94A3B8", cursor: "pointer", fontSize: "12px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}>Remove</button>}
                             </div>
                         </div>
 
-                        <label style={labelSt}>Name</label>
-                        <input style={{ ...inputSt, marginBottom: "14px" }} value={name} onChange={e => setName(e.target.value)} />
-                        <label style={labelSt}>Phone</label>
-                        <input style={{ ...inputSt, marginBottom: "14px" }} value={editPhone} onChange={e => setEditPhone(e.target.value)} placeholder="e.g. 9876543210" />
-                        <label style={labelSt}>Email</label>
-                        <input style={{ ...inputSt, marginBottom: "6px", opacity: 0.6 }} value={email} disabled />
+                        <label htmlFor="profile-name" style={labelSt}>Name</label>
+                        <input id="profile-name" style={{ ...inputSt, marginBottom: "14px" }} value={name} onChange={e => setName(e.target.value)} />
+                        <label htmlFor="profile-phone" style={labelSt}>Phone</label>
+                        <input id="profile-phone" style={{ ...inputSt, marginBottom: "14px" }} value={editPhone} onChange={e => setEditPhone(e.target.value)} placeholder="e.g. 9876543210" />
+                        <label htmlFor="profile-email" style={labelSt}>Email</label>
+                        <input id="profile-email" style={{ ...inputSt, marginBottom: "6px", opacity: 0.6 }} value={email} disabled />
 
                         {err && <div style={{ fontSize: "12px", color: "#F87171", marginTop: "10px" }}>{err}</div>}
 

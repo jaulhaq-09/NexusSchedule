@@ -1,30 +1,14 @@
 import React from "react";
 import API, { updateFaculty } from "../services/api";
-
-const NO_SPINNER_CSS = `
-  .no-spinner::-webkit-outer-spin-button,
-  .no-spinner::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-  .no-spinner {
-    -moz-appearance: textfield;
-  }
-`;
-
-const PALETTE = [
-  "#F59E0B", "#10B981", "#3B82F6", "#EF4444", "#8B5CF6",
-  "#EC4899", "#14B8A6", "#F97316", "#84CC16", "#06B6D4",
-  "#A78BFA", "#FB7185", "#34D399", "#FBBF24", "#60A5FA",
-];
+import { PALETTE } from "../utils/slotUtils";
+import { initialsOf, readStoredUser } from "../utils/formatters";
 
 // ✅ Backs the per-lab "sticky candidate" set with localStorage instead of
 // a plain in-memory ref, so a faculty who was assigned-then-removed stays
 // pickable in that lab's dropdown across a full page refresh, not just
 // within one mounted session.
 const labCandidateCacheKey = section => {
-  let user = {};
-  try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch {}
+  const user = readStoredUser();
   return `schedulo_lab_candidate_cache:${user.workspace_id ?? "legacy"}:${user.id ?? user.email ?? "anonymous"}:${section?.department_id ?? "shared"}`;
 };
 const labSelectionKey = lab => String(lab?.id ?? `legacy:${lab?.department_id ?? "shared"}:${lab?.name}`);
@@ -40,7 +24,9 @@ const loadLabCandidateCache = key => {
 const saveLabCandidateCache = (key, cache) => {
   try {
     localStorage.setItem(key, JSON.stringify(cache));
-  } catch {}
+  } catch (err) {
+    console.debug("Lab candidate cache write skipped:", err);
+  }
 };
 
 const selectSt = {
@@ -268,7 +254,7 @@ export default function TimetableConfig({
     labCandidateIdsRef.current = Object.fromEntries(
       Object.entries(loadLabCandidateCache(labCandidateCacheKey(selSection))).map(([labId, facIds]) => [labId, new Set(facIds)])
     );
-  }, [selSection?.department_id]);
+  }, [selSection]);
 
   // ✅ Writes room_id the same way applyPairing/unpair already write
   // other lab fields, then re-pulls /labs/ so roomName (resolved
@@ -342,8 +328,6 @@ export default function TimetableConfig({
 
   return (
     <div style={{ animation: "fadeIn 0.3s ease" }}>
-      <style>{NO_SPINNER_CSS}</style>
-
       <div style={{ ...cardSt, padding: "16px 20px", marginBottom: "20px" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
           <div style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1.2px", fontFamily: "'Sora',sans-serif" }}>📍 Select Target Section</div>
@@ -481,7 +465,7 @@ export default function TimetableConfig({
         <div style={{ padding: "14px 20px", borderBottom: "1px solid rgba(255,255,255,0.06)", background: "rgba(129,140,248,0.04)" }}>
           <div style={{ fontFamily: "'Sora',sans-serif", fontSize: "13px", fontWeight: "700", color: "#F0EDE8", marginBottom: "3px" }}>🔀 Batch Pairing</div>
           <div style={{ fontSize: "11px", color: "#64748B", marginBottom: "12px" }}>Pick a lab for Batch 1 and a lab for Batch 2, then pair them. Both labs' Batch and Pairing are set together.</div>
-          <div style={{ display: "flex", alignItems: "flex-end", gap: "10px", flexWrap: "nowrap", marginBottom: "14px" }}>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: "10px", flexWrap: "wrap", marginBottom: "14px" }}>
             {showBatch1 && (
               <div style={{ flexShrink: 0 }}>
                 <div style={{ fontSize: "10px", fontWeight: "700", color: "#60A5FA", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "6px" }}>Batch 1 Lab</div>
@@ -686,24 +670,12 @@ export default function TimetableConfig({
                 return orderedLabs.map((lab, idx) => {
                   const ids = Array.isArray(lab.facultyIds) ? lab.facultyIds : [];
                   const facNames = ids.map(id => facultyList.find(f => String(f.id || f._id) === String(id))?.name || "").filter(Boolean);
-                  // ✅ FIXED: strip title (Dr./Mr./Mrs./Ms./Prof.) before computing
-                  // initials, same logic as OCRTableUpload.jsx's computeInitials —
-                  // was previously including the title's first letter (e.g. "DAHR"
-                  // instead of "AHR" for "Dr. Ashwini H R").
-                  const initialsOf = (fullName) => {
-                    const cleaned = fullName.replace(/^(Dr\.|Mr\.|Mrs\.|Ms\.|Prof\.)\s*/i, "").trim();
-                    return cleaned.split(/\s+/).map(w => w[0]).join("").toUpperCase();
-                  };
                   const display = facNames.length ? `${lab.name}-${facNames.map(initialsOf).join("/")}` : lab.name;
 
                   const partners = parsePartners(lab.pairedLabName);
                   const isPaired = partners.length > 0;
                   const pairKey = pairKeyOf(lab);
                   const pairColor = pairKey ? colorForKey(pairKey) : null;
-                  // Is this row the second of its pair immediately following the first?
-                  const prevLab = idx > 0 ? orderedLabs[idx - 1] : null;
-                  const isSecondOfPair = isPaired && prevLab && partners.includes(prevLab.name);
-                  const isFirstOfPair = isPaired && !isSecondOfPair;
 
                   return (
                     <tr
@@ -734,7 +706,7 @@ export default function TimetableConfig({
                             the card above. */}
                         {isPaired && (
                           <div style={{ fontSize: "10px", color: pairColor, fontFamily: "'JetBrains Mono',monospace", marginTop: "3px", display: "flex", alignItems: "center", gap: "4px" }}>
-                            <span style={{ opacity: 0.7 }}>{isFirstOfPair ? "↔ paired with" : "↔ paired with"}</span>
+                            <span style={{ opacity: 0.7 }}>↔ paired with</span>
                             <span style={{ fontWeight: "700" }}>{partners.join(", ")}</span>
                           </div>
                         )}
@@ -1043,15 +1015,17 @@ export default function TimetableConfig({
                   });
                   return (
                     <tr key={day}>
-                      <td style={{ padding: "2px 6px 2px 0", fontSize: "9px", fontWeight: "700", color: "#475569", fontFamily: "'JetBrains Mono',monospace", whiteSpace: "nowrap", letterSpacing: "1.5px", textAlign: "right", width: "46px", verticalAlign: "middle" }}>{day.slice(0, 3).toUpperCase()}</td>
+                      <td style={{ padding: "2px 6px 2px 0", fontSize: "9px", fontWeight: "700", color: "#94A3B8", fontFamily: "'JetBrains Mono',monospace", whiteSpace: "nowrap", letterSpacing: "1.5px", textAlign: "right", width: "46px", verticalAlign: "middle" }}>{day.slice(0, 3).toUpperCase()}</td>
                       {SLOTS.map((s, i) => {
                         if (s.type === "break") return (
-                          <td key={i} style={{ width: "38px", minWidth: "38px", verticalAlign: "middle", padding: "2px 0" }}><div style={{ background: "rgba(234,179,8,0.08)", border: "1px solid rgba(234,179,8,0.2)", borderRadius: "5px", height: "54px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}><div style={{ fontSize: "7px", fontWeight: "700", color: "#CA8A04", textTransform: "uppercase", letterSpacing: "0.5px", fontFamily: "'JetBrains Mono',monospace", writingMode: "vertical-rl", transform: "rotate(180deg)" }}>{s.label}</div></div></td>
+                          <td key={i} style={{ width: "38px", minWidth: "38px", verticalAlign: "middle", padding: "2px 0" }}><div style={{ background: "rgba(234,179,8,0.08)", border: "1px solid rgba(234,179,8,0.2)", borderRadius: "5px", height: "54px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}><div style={{ fontSize: "7px", fontWeight: "700", color: "#FBBF24", textTransform: "uppercase", letterSpacing: "0.5px", fontFamily: "'JetBrains Mono',monospace", writingMode: "vertical-rl", transform: "rotate(180deg)" }}>{s.label}</div></div></td>
                         );
                         if (absorbedTimes.has(s.time)) return null;
                         const key = day + "|" + s.time;
                         const pin = pinnedSlots[key];
                         const isOver = dragOver === key;
+                        const prevSlot = i > 0 ? SLOTS[i - 1] : null;
+                        const isDragLabPartner = Boolean(dragItem?.isLab && prevSlot && prevSlot.type === "period" && dragOver === `${day}|${prevSlot.time}`);
                         const isDoublePin = doubleKeys.has(key);
                         const colSpan = (pin?.isLab || isDoublePin) ? 2 : 1;
                         return (
@@ -1075,12 +1049,12 @@ export default function TimetableConfig({
                               setPinnedSlots(p => ({ ...p, [key]: entry }));
                               setDragItem(null);
                             }}
-                            style={{ position: "relative", verticalAlign: "middle", textAlign: "left", height: "54px", borderRadius: "7px", border: isOver ? "2px dashed rgba(234,179,8,0.7)" : pin?.isLab ? "1.5px solid rgba(234,179,8,0.55)" : pin ? "1.5px solid rgba(234,179,8,0.4)" : "1px solid rgba(255,255,255,0.07)", background: isOver ? "rgba(234,179,8,0.1)" : pin?.isLab ? "rgba(234,179,8,0.13)" : pin ? "rgba(234,179,8,0.08)" : "rgba(255,255,255,0.02)", cursor: dragItem ? "copy" : "pointer", transition: "all 0.15s", padding: "2px", boxShadow: pin?.isLab ? "inset 3px 0 0 #EAB308" : pin ? "inset 3px 0 0 #EAB308" : "none" }}>
+                            style={{ position: "relative", verticalAlign: "middle", textAlign: "left", height: "54px", borderRadius: "7px", border: (isOver || isDragLabPartner) ? "2px dashed rgba(234,179,8,0.75)" : pin?.isLab ? "1.5px solid rgba(234,179,8,0.55)" : pin ? "1.5px solid rgba(234,179,8,0.4)" : "1px solid rgba(255,255,255,0.07)", background: (isOver || isDragLabPartner) ? "rgba(234,179,8,0.12)" : pin?.isLab ? "rgba(234,179,8,0.13)" : pin ? "rgba(234,179,8,0.08)" : "rgba(255,255,255,0.02)", cursor: dragItem ? "copy" : "pointer", transition: "all 0.15s", padding: "2px", boxShadow: pin?.isLab ? "inset 3px 0 0 #EAB308" : pin ? "inset 3px 0 0 #EAB308" : "none" }}>
                             {pin ? (
                               <>
                                 <div style={{ fontSize: "10px", fontWeight: "700", color: pin.isLab ? "#EAB308" : "#F0EDE8", fontFamily: "'JetBrains Mono',monospace", padding: "4px 6px 0", lineHeight: "1.2" }}>{pin.batchBSubject ? `${pin.subject}/${pin.batchBSubject}` : pin.subject}</div>
-                                {pin.isLab && (<div style={{ display: "flex", alignItems: "center", gap: "6px", paddingLeft: "6px", marginTop: "3px" }}><div style={{ fontSize: "7px", fontWeight: "700", color: "#92400E", background: "rgba(234,179,8,0.25)", border: "1px solid rgba(234,179,8,0.4)", padding: "1px 5px", borderRadius: "3px", fontFamily: "'JetBrains Mono',monospace" }}>LAB</div><div style={{ fontSize: "7px", color: "#A16207", fontFamily: "'JetBrains Mono',monospace" }}>× 2 slots</div></div>)}
-                                {!pin.isLab && isDoublePin && (<div style={{ paddingLeft: "6px", marginTop: "3px", fontSize: "7px", color: "#A16207", fontFamily: "'JetBrains Mono',monospace" }}>× 2 slots</div>)}
+                                {pin.isLab && (<div style={{ display: "flex", alignItems: "center", gap: "6px", paddingLeft: "6px", marginTop: "3px" }}><div style={{ fontSize: "7.5px", fontWeight: "700", color: "#FDE68A", background: "rgba(234,179,8,0.22)", border: "1px solid rgba(234,179,8,0.4)", padding: "1px 5px", borderRadius: "3px", fontFamily: "'JetBrains Mono',monospace" }}>LAB</div><div style={{ fontSize: "7.5px", color: "#FBBF24", fontFamily: "'JetBrains Mono',monospace" }}>× 2 slots</div></div>)}
+                                {!pin.isLab && isDoublePin && (<div style={{ paddingLeft: "6px", marginTop: "3px", fontSize: "7.5px", color: "#FBBF24", fontFamily: "'JetBrains Mono',monospace" }}>× 2 slots</div>)}
                                 <button onClick={e => { e.stopPropagation(); clearPin(day, s.time); }} style={{ position: "absolute", top: "3px", right: "3px", width: "14px", height: "14px", background: "rgba(220,38,38,0.2)", border: "1px solid rgba(220,38,38,0.35)", color: "#F87171", cursor: "pointer", fontSize: "8px", borderRadius: "3px", padding: 0, fontWeight: "700", display: "flex", alignItems: "center", justifyContent: "center" }}>✕</button>
                               </>
                             ) : (

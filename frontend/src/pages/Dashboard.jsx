@@ -1,26 +1,84 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { getRooms, getSections, getSubjects, getFaculty, aiTodayWorkload, getTimetable, aiLabUtilization, getAuditLogs, getDepartments } from '../services/api';
-import { useLocation } from "react-router-dom";
-// ✅ ADD THIS HOOK (Auto scroll to top)
-const useScrollToTop = () => {
-  const { pathname } = useLocation();
+import EmptyState from '../components/ui/EmptyState';
+import SkeletonTable from '../components/ui/SkeletonTable';
+
+function LiveClock({ isAdmin, onOpenActivity }) {
+  const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
-};
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <div className="glass" style={{
+      padding: "16px 24px",
+      borderRadius: "14px",
+      flexShrink: 0,
+      zIndex: 2,
+      boxShadow: "0 8px 32px rgba(0,0,0,0.2)"
+    }}>
+      <div style={{
+        fontSize: "22px",
+        fontWeight: "700",
+        color: "#EAB308",
+        letterSpacing: "1px",
+        fontFamily: "JetBrains Mono, monospace",
+        lineHeight: 1,
+        marginBottom: "6px"
+      }}>
+        {now.toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: true
+        }).toUpperCase()}
+      </div>
+      <div style={{
+        fontSize: "10px",
+        color: "#94A3B8",
+        letterSpacing: "1px",
+        fontFamily: "JetBrains Mono, monospace",
+        fontWeight: "500"
+      }}>
+        {now.toLocaleDateString('en-US', {
+          weekday: 'short',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric'
+        }).toUpperCase()}
+      </div>
+
+      {isAdmin && (
+        <button type="button" onClick={onOpenActivity} style={{
+          marginTop: "14px",
+          padding: "8px 16px",
+          background: "rgba(255,255,255,0.06)",
+          border: "1px solid rgba(255,255,255,0.15)",
+          borderRadius: "8px",
+          color: "#CBD5E1",
+          fontSize: "11px",
+          fontWeight: "600",
+          cursor: "pointer",
+          fontFamily: "JetBrains Mono, monospace",
+          letterSpacing: "0.5px",
+          width: "100%"
+        }}>
+          🔄 View All Activity
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function DashboardUltra() {
-
-  useScrollToTop();  // ✅ ADD THIS LINE
-
-  const navigate = useNavigate();
   const isAdmin = localStorage.getItem("userRole") === "admin";
   const userEmail = localStorage.getItem("userEmail") || "Guest";
 
   const [stats, setStats] = useState({ rooms: 0, sections: 0, subjects: 0, faculty: 0, coreSubjects: 0 });
   const [loading, setLoading] = useState(true);
   const [animatedStats, setAnimatedStats] = useState({ rooms: 0, sections: 0, subjects: 0, faculty: 0, coreSubjects: 0 });
-  const [currentTime, setCurrentTime] = useState(new Date());
   const DASHBOARD_TIPS = [
     "Core subjects are auto-prioritized for morning slots when generating a timetable.",
     "Pin a lab or subject to a fixed slot — the generator will never move it.",
@@ -31,6 +89,7 @@ export default function DashboardUltra() {
   const [tipIndex] = useState(() => Math.floor(Math.random() * DASHBOARD_TIPS.length));
   const [facultyWorkload, setFacultyWorkload] = useState([]);
   const [workloadDay, setWorkloadDay] = useState('');
+  const [workloadLoading, setWorkloadLoading] = useState(true);
 
   const ALL_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   const todayIdx = ALL_DAYS.indexOf(new Date().toLocaleDateString('en-US', { weekday: 'long' }));
@@ -89,16 +148,19 @@ export default function DashboardUltra() {
         setWorkloadDay(res.data?.day || '');
       } catch {
         setFacultyWorkload([]);
+      } finally {
+        setWorkloadLoading(false);
       }
     };
     fetchWorkload();
   }, []);
 
-  // Real-time clock
   useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    if (!showActivityModal) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") setShowActivityModal(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showActivityModal]);
 
   const openActivityModal = async () => {
     setShowActivityModal(true);
@@ -220,22 +282,18 @@ export default function DashboardUltra() {
     { label: 'Core Subjects', value: animatedStats.coreSubjects, icon: '🎯', color: '#FBBF24', tag: 'PRIORITY' },
   ];
 
-  const maxWorkload = Math.max(...facultyWorkload.map(f => f.hours), 20);
-
   return (
-    <div style={{ height: "100%", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", padding: "32px 40px 0", fontFamily: "Sora, sans-serif", position: "relative", overflow: "hidden" }}>
+    <div style={{ height: "100%", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", padding: "clamp(16px, 3vw, 32px) clamp(14px, 3vw, 40px) 0", fontFamily: "Sora, sans-serif", position: "relative", overflow: "hidden" }}>
 
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
-
         @keyframes fadeInUp { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes fadeInDown { from { opacity: 0; transform: translateY(-20px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes fadeInLeft { from { opacity: 0; transform: translateX(-30px); } to { opacity: 1; transform: translateX(0); } }
         @keyframes fadeInRight { from { opacity: 0; transform: translateX(30px); } to { opacity: 1; transform: translateX(0); } }
         @keyframes pulseDot { 0%, 100% { transform: scale(1); opacity: 0.6; } 50% { transform: scale(2.2); opacity: 0; } }
 
-        .stat-card:hover { transform: translateY(-8px) scale(1.02) !important; box-shadow: 0 20px 60px var(--glow-color) !important; }
-        .activity-item:hover { background: rgba(255,255,255,0.08) !important; transform: translateX(8px) !important; }
+        .stat-card:hover { transform: translateY(-6px) scale(1.01) !important; box-shadow: 0 20px 60px var(--glow-color) !important; }
+        .activity-item:hover { background: rgba(255,255,255,0.08) !important; transform: translateX(4px) !important; }
 
         .glass { background: rgba(255,255,255,0.05); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.1); }
         .glass-strong { background: rgba(255,255,255,0.08); backdrop-filter: blur(30px); -webkit-backdrop-filter: blur(30px); border: 1px solid rgba(255,255,255,0.15); }
@@ -244,15 +302,16 @@ export default function DashboardUltra() {
         {/* Welcome Banner with Clock */}
         <div className="glass-strong" style={{
           borderRadius: "24px",
-          padding: "40px",
+          padding: "clamp(20px, 3.5vw, 38px)",
           marginBottom: "32px",
           animation: "fadeInDown 0.8s ease",
           position: "relative",
           overflow: "hidden",
           display: "flex",
+          flexWrap: "wrap",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "32px",
+          gap: "24px",
           boxShadow: "0 8px 32px rgba(0,0,0,0.2)"
         }}>
           {/* Gradient Orb */}
@@ -285,65 +344,8 @@ export default function DashboardUltra() {
           </div>
 
           {/* Real-Time Clock */}
-          <div className="glass" style={{
-            textAlign: "center",
-            padding: "16px 24px",
-            borderRadius: "14px",
-            flexShrink: 0,
-            zIndex: 2,
-            boxShadow: "0 8px 32px rgba(0,0,0,0.2)"
-          }}>
-            <div style={{
-              fontSize: "22px",
-              fontWeight: "700",
-              color: "#EAB308",
-              letterSpacing: "1px",
-              fontFamily: "JetBrains Mono, monospace",
-              lineHeight: 1,
-              marginBottom: "6px"
-            }}>
-              {currentTime.toLocaleTimeString('en-US', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-                hour12: true
-              }).toUpperCase()}
-            </div>
-            <div style={{
-              fontSize: "10px",
-              color: "#94A3B8",
-              letterSpacing: "1px",
-              fontFamily: "JetBrains Mono, monospace",
-              fontWeight: "500"
-            }}>
-              {currentTime.toLocaleDateString('en-US', {
-                weekday: 'short',
-                day: '2-digit',
-                month: 'short',
-                year: 'numeric'
-              }).toUpperCase()}
-            </div>
-
-            {isAdmin && (
-              <button onClick={openActivityModal} style={{
-                marginTop: "14px",
-                padding: "8px 16px",
-                background: "rgba(255,255,255,0.06)",
-                border: "1px solid rgba(255,255,255,0.15)",
-                borderRadius: "8px",
-                color: "#94A3B8",
-                fontSize: "11px",
-                fontWeight: "600",
-                cursor: "pointer",
-                fontFamily: "JetBrains Mono, monospace",
-                letterSpacing: "0.5px",
-                width: "100%"
-              }}>
-                🔄 View All Activity
-              </button>
-            )}
-          </div> 
-        </div> 
+          <LiveClock isAdmin={isAdmin} onOpenActivity={openActivityModal} />
+        </div>
 
         {/* Stats Cards */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "16px", marginBottom: "32px" }}>
@@ -355,7 +357,6 @@ export default function DashboardUltra() {
                   overflow: "hidden",
                   transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
                   animation: `fadeInUp 0.6s ease ${idx * 0.1}s both`,
-                  cursor: "pointer",
                   '--glow-color': `${card.color}40`,
                   borderColor: `${card.color}33`,
                   boxShadow: `0 2px 12px ${card.color}10`
@@ -410,11 +411,12 @@ export default function DashboardUltra() {
               <span style={{ fontSize: "18px" }}>📆</span>
               <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "600", color: "#F0EDE8" }}>Day-wise Timetable</h3>
               {!dayLoading && (() => {
-                const cScoped = clusterFilter === "All" ? dayEntries : dayEntries.filter(e => String(e.cluster) === clusterFilter);
+                const dScoped = deptFilter === "All" ? dayEntries : dayEntries.filter(e => String(e.department_id) === deptFilter);
+                const cScoped = clusterFilter === "All" ? dScoped : dScoped.filter(e => String(e.cluster) === clusterFilter);
                 const sScoped = semesterFilter === "All" ? cScoped : cScoped.filter(e => String(e.semester) === semesterFilter);
                 const finalScoped = sectionFilter === "All" ? sScoped : sScoped.filter(e => e.section === sectionFilter);
                 return (
-                  <span style={{ fontSize: "11px", fontFamily: "JetBrains Mono, monospace", color: "#64748B", background: "rgba(255,255,255,0.04)", padding: "3px 10px", borderRadius: "12px" }}>
+                  <span style={{ fontSize: "11px", fontFamily: "JetBrains Mono, monospace", color: "#94A3B8", background: "rgba(255,255,255,0.04)", padding: "3px 10px", borderRadius: "12px" }}>
                     {finalScoped.length} {finalScoped.length === 1 ? "class" : "classes"}
                   </span>
                 );
@@ -593,7 +595,6 @@ export default function DashboardUltra() {
                 .map(([name, periods]) => ({ name: name.split(" ")[0], periods }))
                 .sort((a, b) => b.periods - a.periods)
                 .slice(0, 8);
-              const maxFacultyLoad = Math.max(...facultyBars.map(f => f.periods), 1);
 
               // Line chart data: how many classes are running at each distinct time slot
               const slotCounts = {};
@@ -602,91 +603,69 @@ export default function DashboardUltra() {
                 slotCounts[e.time] = (slotCounts[e.time] || 0) + 1;
               });
               const timeline = Object.entries(slotCounts)
-                .map(([time, count]) => ({ time, count }))
+                .map(([time, count]) => ({ time, label: time?.split("-")[0]?.trim() || time, count }))
                 .sort((a, b) => a.time.localeCompare(b.time));
-              const maxDensity = Math.max(...timeline.map(t => t.count), 1);
-
-              const buildSmoothPath = (pts, xKey, yKey) => {
-                if (pts.length < 2) return `M ${pts[0]?.[xKey] || 0} ${pts[0]?.[yKey] || 0}`;
-                let d = `M ${pts[0][xKey]} ${pts[0][yKey]}`;
-                for (let i = 0; i < pts.length - 1; i++) {
-                  const p0 = pts[i === 0 ? i : i - 1];
-                  const p1 = pts[i];
-                  const p2 = pts[i + 1];
-                  const p3 = pts[i + 2 < pts.length ? i + 2 : i + 1];
-                  const cp1x = p1[xKey] + (p2[xKey] - p0[xKey]) / 6;
-                  const cp1y = p1[yKey] + (p2[yKey] - p0[yKey]) / 6;
-                  const cp2x = p2[xKey] - (p3[xKey] - p1[xKey]) / 6;
-                  const cp2y = p2[yKey] - (p3[yKey] - p1[yKey]) / 6;
-                  d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2[xKey]} ${p2[yKey]}`;
-                }
-                return d;
-              };
-
-              const LW = 480, LH = 140, lPadX = 30, lPadY = 20;
-              const lStepX = timeline.length > 1 ? (LW - lPadX * 2) / (timeline.length - 1) : 0;
-              const lPoints = timeline.map((t, i) => ({
-                px: timeline.length > 1 ? lPadX + i * lStepX : LW / 2,
-                py: LH - lPadY - (t.count / maxDensity) * (LH - lPadY * 2),
-                ...t,
-              }));
-              const linePath = buildSmoothPath(lPoints, "px", "py");
 
               return (
                 <div>
                   {facultyBars.length > 0 && (
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "20px", marginBottom: "24px" }}>
-                      {/* Bar chart — faculty load for this day */}
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(280px, 100%), 1fr))", gap: "20px", marginBottom: "24px" }}>
                       <div style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", borderRadius: "14px", padding: "18px 20px" }}>
-                        <div style={{ fontSize: "11px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "14px" }}>
+                        <div style={{ fontSize: "11px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "10px" }}>
                           Faculty Load — {activeDay}
                         </div>
-                        <div style={{ display: "flex", alignItems: "flex-end", gap: "10px", height: "110px" }}>
-                          {facultyBars.map((f, i) => (
-                            <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", height: "100%", justifyContent: "flex-end" }}>
-                              <span style={{ fontSize: "10px", fontWeight: "700", color: "#EAB308", fontFamily: "JetBrains Mono, monospace" }}>{f.periods}</span>
-                              <div style={{
-                                width: "100%",
-                                height: `${(f.periods / maxFacultyLoad) * 80}px`,
-                                background: "linear-gradient(180deg, #EAB308, #F59E0B)",
-                                borderRadius: "5px 5px 0 0",
-                                boxShadow: "0 2px 10px rgba(234,179,8,0.25)",
-                                transition: "height 0.4s ease"
-                              }} />
-                              <span style={{ fontSize: "9px", color: "#94A3B8", fontFamily: "JetBrains Mono, monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "60px" }}>{f.name}</span>
-                            </div>
-                          ))}
+                        <div style={{ width: "100%", height: "150px" }}>
+                          <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={facultyBars} margin={{ top: 8, right: 8, left: -24, bottom: 0 }}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                              <XAxis dataKey="name" tick={{ fill: "#94A3B8", fontSize: 10, fontFamily: "JetBrains Mono, monospace" }} axisLine={false} tickLine={false} />
+                              <YAxis allowDecimals={false} tick={{ fill: "#94A3B8", fontSize: 10 }} axisLine={false} tickLine={false} />
+                              <Tooltip contentStyle={{ background: "#0F172A", border: "1px solid rgba(234,179,8,0.35)", borderRadius: "8px", fontSize: "12px", color: "#F0EDE8" }} />
+                              <Bar dataKey="periods" name="Periods" fill="#EAB308" radius={[5, 5, 0, 0]} />
+                            </BarChart>
+                          </ResponsiveContainer>
                         </div>
                       </div>
 
-                      {/* Line chart — class density across the day's timeline */}
                       <div style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", borderRadius: "14px", padding: "18px 20px" }}>
-                        <div style={{ fontSize: "11px", fontWeight: "700", color: "#64748B", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "14px" }}>
+                        <div style={{ fontSize: "11px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "10px" }}>
                           Class Density — {activeDay}
                         </div>
-                        <svg viewBox={`0 0 ${LW} ${LH}`} style={{ width: "100%", height: "auto", overflow: "visible" }}>
-                          <defs>
-                            <linearGradient id="densityFill" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stopColor="#818CF8" stopOpacity="0.3" />
-                              <stop offset="100%" stopColor="#818CF8" stopOpacity="0" />
-                            </linearGradient>
-                          </defs>
-                          {lPoints.length > 1 && (
-                            <path d={`${linePath} L ${lPoints[lPoints.length - 1].px} ${LH - lPadY} L ${lPoints[0].px} ${LH - lPadY} Z`} fill="url(#densityFill)" />
-                          )}
-                          <path d={linePath} fill="none" stroke="#818CF8" strokeWidth="2.5" strokeLinecap="round" />
-                          {lPoints.map((p, i) => (
-                            <g key={i}>
-                              <circle cx={p.px} cy={p.py} r="4" fill="#0F172A" stroke="#818CF8" strokeWidth="2" />
-                              <text x={p.px} y={p.py - 10} textAnchor="middle" fontSize="10" fontWeight="700" fill="#818CF8" fontFamily="JetBrains Mono, monospace">{p.count}</text>
-                              <text x={p.px} y={LH - 2} textAnchor="middle" fontSize="8" fill="#64748B" fontFamily="JetBrains Mono, monospace">{p.time?.split(" ")[0]}</text>
-                            </g>
-                          ))}
-                        </svg>
+                        <div style={{ width: "100%", height: "150px" }}>
+                          <ResponsiveContainer width="100%" height="100%">
+                            <AreaChart data={timeline} margin={{ top: 8, right: 8, left: -24, bottom: 0 }}>
+                              <defs>
+                                <linearGradient id="densityFill" x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="0%" stopColor="#818CF8" stopOpacity={0.35} />
+                                  <stop offset="100%" stopColor="#818CF8" stopOpacity={0.02} />
+                                </linearGradient>
+                              </defs>
+                              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                              <XAxis dataKey="label" tick={{ fill: "#94A3B8", fontSize: 10, fontFamily: "JetBrains Mono, monospace" }} axisLine={false} tickLine={false} />
+                              <YAxis allowDecimals={false} tick={{ fill: "#94A3B8", fontSize: 10 }} axisLine={false} tickLine={false} />
+                              <Tooltip contentStyle={{ background: "#0F172A", border: "1px solid rgba(129,140,248,0.35)", borderRadius: "8px", fontSize: "12px", color: "#F0EDE8" }} />
+                              <Area type="monotone" dataKey="count" name="Classes" stroke="#818CF8" strokeWidth={2.5} fill="url(#densityFill)" />
+                            </AreaChart>
+                          </ResponsiveContainer>
+                        </div>
                       </div>
                     </div>
                   )}
 
+                {sortedEntries.length === 0 ? (
+                  <EmptyState
+                    icon="🔎"
+                    title="No classes match these filters"
+                    description="Try clearing the department, cluster, semester, or section filters."
+                    actionLabel="Clear Filters"
+                    onAction={() => {
+                      setDeptFilter("All");
+                      setClusterFilter("All");
+                      setSemesterFilter("All");
+                      setSectionFilter("All");
+                    }}
+                  />
+                ) : (
                 <div style={{ overflowX: "auto", borderRadius: "14px", border: "1px solid rgba(255,255,255,0.06)" }}>
                   <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "13px" }}>
                     <thead>
@@ -747,6 +726,7 @@ export default function DashboardUltra() {
                     </tbody>
                   </table>
                 </div>
+                )}
                 </div>
               );
             })()
@@ -864,94 +844,45 @@ export default function DashboardUltra() {
               </h3>
             </div>
 
-            {facultyWorkload.length > 0 ? (
-              (() => {
-                const W = 560, H = 220, padX = 40, padY = 24;
-                const n = facultyWorkload.length;
-                const stepX = n > 1 ? (W - padX * 2) / (n - 1) : 0;
-                const yFor = (h) => H - padY - (h / maxWorkload) * (H - padY * 2);
-                const points = facultyWorkload.map((f, i) => ({
-                  x: n > 1 ? padX + i * stepX : W / 2,
-                  y: yFor(f.hours),
-                  ...f,
-                }));
-
-                // Smooth curve through points using cubic Bezier segments
-                const buildSmoothPath = (pts) => {
-                  if (pts.length < 2) return `M ${pts[0]?.x || 0} ${pts[0]?.y || 0}`;
-                  let d = `M ${pts[0].x} ${pts[0].y}`;
-                  for (let i = 0; i < pts.length - 1; i++) {
-                    const p0 = pts[i === 0 ? i : i - 1];
-                    const p1 = pts[i];
-                    const p2 = pts[i + 1];
-                    const p3 = pts[i + 2 < pts.length ? i + 2 : i + 1];
-                    const cp1x = p1.x + (p2.x - p0.x) / 6;
-                    const cp1y = p1.y + (p2.y - p0.y) / 6;
-                    const cp2x = p2.x - (p3.x - p1.x) / 6;
-                    const cp2y = p2.y - (p3.y - p1.y) / 6;
-                    d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
-                  }
-                  return d;
-                };
-
-                const linePath = buildSmoothPath(points);
-                const areaPath = points.length > 1
-                  ? `${linePath} L ${points[points.length - 1].x} ${H - padY} L ${points[0].x} ${H - padY} Z`
-                  : "";
-
-                return (
-                  <div style={{ animation: "fadeInLeft 0.6s ease both", maxWidth: "600px", margin: "0 auto" }}>
-                    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", overflow: "visible" }}>
+            {workloadLoading ? (
+              <SkeletonTable rows={3} columns={4} />
+            ) : facultyWorkload.length > 0 ? (
+              <div style={{ maxWidth: "700px", margin: "0 auto" }}>
+                <div style={{ width: "100%", height: "220px" }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={facultyWorkload} margin={{ top: 12, right: 16, left: -18, bottom: 0 }}>
                       <defs>
                         <linearGradient id="workloadFill" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#EAB308" stopOpacity="0.35" />
-                          <stop offset="100%" stopColor="#EAB308" stopOpacity="0" />
+                          <stop offset="0%" stopColor="#EAB308" stopOpacity={0.35} />
+                          <stop offset="100%" stopColor="#EAB308" stopOpacity={0.02} />
                         </linearGradient>
                       </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fill: "#94A3B8", fontSize: 11, fontFamily: "JetBrains Mono, monospace" }} axisLine={false} tickLine={false} />
+                      <YAxis allowDecimals={false} tick={{ fill: "#94A3B8", fontSize: 11 }} axisLine={false} tickLine={false} />
+                      <Tooltip contentStyle={{ background: "#0F172A", border: "1px solid rgba(234,179,8,0.35)", borderRadius: "8px", fontSize: "12px", color: "#F0EDE8" }} />
+                      <Area type="monotone" dataKey="hours" name="Periods" stroke="#EAB308" strokeWidth={2.5} fill="url(#workloadFill)" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
 
-                      {/* Horizontal gridlines */}
-                      {[0, 0.25, 0.5, 0.75, 1].map((f, i) => (
-                        <line key={i} x1={padX} x2={W - padX} y1={padY + f * (H - padY * 2)} y2={padY + f * (H - padY * 2)} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-                      ))}
-
-                      {areaPath && <path d={areaPath} fill="url(#workloadFill)" />}
-                      <path d={linePath} fill="none" stroke="#EAB308" strokeWidth="2.5" strokeLinecap="round" />
-
-                      {points.map((p, i) => (
-                        <g key={i}>
-                          <circle cx={p.x} cy={p.y} r="5" fill="#0F172A" stroke="#EAB308" strokeWidth="2.5" />
-                          <text x={p.x} y={p.y - 14} textAnchor="middle" fontSize="12" fontWeight="700" fill="#EAB308" fontFamily="JetBrains Mono, monospace">
-                            {p.hours}h
-                          </text>
-                          <text x={p.x} y={H - 4} textAnchor="middle" fontSize="10" fill="#94A3B8" fontFamily="JetBrains Mono, monospace">
-                            {p.name}
-                          </text>
-                        </g>
-                      ))}
-                    </svg>
-
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", marginTop: "20px" }}>
-                      {facultyWorkload.map((faculty, idx) => (
-                        faculty.sections.length > 0 && (
-                          <div key={idx} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span style={{ fontSize: "10px", color: "#64748B", fontFamily: "JetBrains Mono, monospace" }}>{faculty.name}:</span>
-                            {faculty.sections.map((sec, si) => (
-                              <span key={si} style={{ fontSize: "10px", fontFamily: "JetBrains Mono, monospace", color: "#818CF8", background: "rgba(129,140,248,0.12)", border: "1px solid rgba(129,140,248,0.25)", padding: "2px 8px", borderRadius: "10px" }}>
-                                {sec}
-                              </span>
-                            ))}
-                          </div>
-                        )
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()
-            ) : (
-              <div style={{ textAlign: "center", padding: "60px 20px", color: "#64748B" }}>
-                <div style={{ fontSize: "48px", marginBottom: "16px", opacity: 0.3 }}>📊</div>
-                <div>No workload data available</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", marginTop: "20px" }}>
+                  {facultyWorkload.map((faculty, idx) => (
+                    faculty.sections.length > 0 && (
+                      <div key={idx} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <span style={{ fontSize: "10px", color: "#94A3B8", fontFamily: "JetBrains Mono, monospace" }}>{faculty.name}:</span>
+                        {faculty.sections.map((sec, si) => (
+                          <span key={si} style={{ fontSize: "10px", fontFamily: "JetBrains Mono, monospace", color: "#818CF8", background: "rgba(129,140,248,0.12)", border: "1px solid rgba(129,140,248,0.25)", padding: "2px 8px", borderRadius: "10px" }}>
+                            {sec}
+                          </span>
+                        ))}
+                      </div>
+                    )
+                  ))}
+                </div>
               </div>
+            ) : (
+              <EmptyState icon="📊" title="No workload data available" description="Generate and save timetables to see today's faculty load breakdown." />
             )}
           </div>
         </div>
@@ -964,20 +895,26 @@ export default function DashboardUltra() {
       `}</style>
        
        {showActivityModal && (
-        <div onClick={() => setShowActivityModal(false)} style={{
-          position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
-          background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)",
-          display: "flex", alignItems: "center", justifyContent: "center",
-          zIndex: 100, padding: "20px"
-        }}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="activity-modal-title"
+          onClick={() => setShowActivityModal(false)}
+          style={{
+            position: "fixed", inset: 0,
+            background: "rgba(0,0,0,0.65)", backdropFilter: "blur(6px)",
+            display: "flex", alignItems: "center", justifyContent: "center",
+            zIndex: 10000, padding: "20px"
+          }}
+        >
           <div onClick={(e) => e.stopPropagation()} className="glass-strong" style={{
             borderRadius: "20px", padding: "28px", width: "100%", maxWidth: "560px",
             maxHeight: "80vh", display: "flex", flexDirection: "column",
             boxShadow: "0 20px 60px rgba(0,0,0,0.5)"
           }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "20px" }}>
-              <h3 style={{ margin: 0, fontSize: "18px", fontWeight: "700", color: "#F0EDE8" }}>All Recent Activity</h3>
-              <button onClick={() => setShowActivityModal(false)} style={{
+              <h3 id="activity-modal-title" style={{ margin: 0, fontSize: "18px", fontWeight: "700", color: "#F0EDE8" }}>All Recent Activity</h3>
+              <button type="button" aria-label="Close activity modal" onClick={() => setShowActivityModal(false)} style={{
                 background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.15)",
                 borderRadius: "8px", color: "#94A3B8", width: "28px", height: "28px",
                 cursor: "pointer", fontSize: "14px"

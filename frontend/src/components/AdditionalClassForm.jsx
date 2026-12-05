@@ -8,12 +8,12 @@ const fieldSt = {
 };
 
 const labelSt = {
-  display: "block", fontSize: "10px", color: "#64748B", marginBottom: "8px",
+  display: "block", fontSize: "10px", color: "#94A3B8", marginBottom: "8px",
   fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.7px",
 };
 
 const sectionHeadSt = {
-  fontSize: "11px", fontWeight: "700", color: "#64748B",
+  fontSize: "11px", fontWeight: "700", color: "#94A3B8",
   textTransform: "uppercase", letterSpacing: "1.3px",
   marginBottom: "14px", display: "flex", alignItems: "center", gap: "8px",
 };
@@ -50,7 +50,7 @@ export default function AdditionalClassForm({
       <div style={{ marginBottom: "22px" }}>
         <div style={sectionHeadSt}>
           <span style={{ width: "14px", height: "14px", borderRadius: "4px", background: "rgba(234,179,8,0.15)", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: "9px", color: "#EAB308" }}>1</span>
-          Sections <span style={{ color: "#475569", textTransform: "none", fontWeight: "400", letterSpacing: 0 }}>— only sections with saved timetables</span>
+          Sections <span style={{ color: "#8696AB", textTransform: "none", fontWeight: "400", letterSpacing: 0 }}>— only sections with saved timetables</span>
         </div>
         {sectionsWithTimetables.length === 0 ? (
           <div style={{ padding: "14px", background: "rgba(255,255,255,0.02)", border: "1px dashed rgba(255,255,255,0.1)", borderRadius: "10px", color: "#64748B", fontSize: "12px", textAlign: "center" }}>
@@ -129,7 +129,7 @@ export default function AdditionalClassForm({
             })}
           </div>
         )}
-        <div style={{ fontSize: "10.5px", color: "#475569", marginTop: "10px" }}>
+        <div style={{ fontSize: "10.5px", color: "#8696AB", marginTop: "10px" }}>
           {selectedSections.length} of {sectionsWithTimetables.length} selected
         </div>
       </div>
@@ -247,7 +247,7 @@ export default function AdditionalClassForm({
       </div>
 
       {/* ── Actions ── */}
-      <div style={{ display: "flex", gap: "10px", paddingTop: "20px", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+      <div style={{ display: "flex", gap: "10px", paddingTop: "20px", borderTop: "1px solid rgba(255,255,255,0.06)", flexWrap: "wrap" }}>
         <button
           onClick={checkAvailability}
           disabled={loading || sectionsWithTimetables.length === 0}

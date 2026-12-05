@@ -8,58 +8,9 @@
  *   - onComplete: () => void (refresh callback)
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import API from "../services/api";
-
-
-const SAMPLE_DATA = {
-  faculty: [
-    { name: "Dr. Anna Malini M", designation: "Professor", subjects: "DBMS, Database Systems", workload: 18 },
-    { name: "Dr. Harish Kumar N", designation: "Associate Professor", subjects: "ADA, Algorithms", workload: 16 },
-    { name: "Prof. BG/HKN", designation: "Assistant Professor", subjects: "Microcontroller", workload: 14 },
-    { name: "Prof. DGY/MA", designation: "Assistant Professor", subjects: "UHV, Human Values", workload: 10 },
-    { name: "Dr. Rajesh Kumar", designation: "Professor", subjects: "Computer Networks", workload: 18 },
-    { name: "Prof. Sneha Sharma", designation: "Assistant Professor", subjects: "Operating Systems", workload: 12 },
-    { name: "Dr. Priya Menon", designation: "Associate Professor", subjects: "Software Engineering", workload: 16 },
-    { name: "Prof. Amit Patel", designation: "Assistant Professor", subjects: "Web Technologies", workload: 14 },
-  ],
-  
-  subjects: [
-    { subject_name: "Database Management System", subject_code: "DBMS", hours_per_week: 4 },
-    { subject_name: "Analysis and Design of Algorithms", subject_code: "ADA", hours_per_week: 4 },
-    { subject_name: "Microcontroller and Embedded Systems", subject_code: "MC", hours_per_week: 3 },
-    { subject_name: "Universal Human Values", subject_code: "UHV", hours_per_week: 1 },
-    { subject_name: "Computer Networks", subject_code: "CN", hours_per_week: 4 },
-    { subject_name: "Operating Systems", subject_code: "OS", hours_per_week: 4 },
-    { subject_name: "Software Engineering", subject_code: "SE", hours_per_week: 3 },
-    { subject_name: "Web Technologies", subject_code: "WT", hours_per_week: 3 },
-    { subject_name: "Discrete Mathematical Structures", subject_code: "DMS", hours_per_week: 4 },
-    { subject_name: "Data Structures", subject_code: "DS", hours_per_week: 4 },
-  ],
-  
-  rooms: [
-    { room_name: "R301", room_type: "Classroom", capacity: 60 },
-    { room_name: "R302", room_type: "Classroom", capacity: 73 },
-    { room_name: "R303", room_type: "Classroom", capacity: 80 },
-    { room_name: "R401", room_type: "Classroom", capacity: 60 },
-    { room_name: "R402", room_type: "Classroom", capacity: 65 },
-    { room_name: "R403", room_type: "Classroom", capacity: 70 },
-    { room_name: "R501", room_type: "Classroom", capacity: 74 },
-    { room_name: "LAB-A", room_type: "Lab", capacity: 40 },
-    { room_name: "LAB-B", room_type: "Lab", capacity: 40 },
-  ],
-  
-  sections: [
-    { section_name: "CSE-A", cluster: 1, semester: 4 },
-    { section_name: "CSE-B", cluster: 1, semester: 4 },
-    { section_name: "CSE-C", cluster: 2, semester: 4 },
-    { section_name: "CSE-D", cluster: 2, semester: 4 },
-    { section_name: "ECE-A", cluster: 1, semester: 6 },
-    { section_name: "ECE-B", cluster: 2, semester: 6 },
-    { section_name: "MECH-A", cluster: 3, semester: 2 },
-    { section_name: "MECH-B", cluster: 3, semester: 2 },
-  ],
-};
+import { readStoredUser } from "../utils/formatters";
 
 const ENDPOINTS = {
   faculty: "/faculty",
@@ -78,9 +29,20 @@ const LABELS = {
 };
 
 export default function QuickReset({ target, onComplete, onClose }) {
-  const [stage, setStage] = useState("confirm"); // idle | confirm | deleting | importing | done | error
-  const [progress, setProgress] = useState({ deleted: 0, imported: 0, total: 0 });
+  const [stage, setStage] = useState("confirm"); // idle | confirm | deleting | done | error
+  const [progress, setProgress] = useState({ deleted: 0, total: 0 });
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape" && stage !== "deleting") {
+        if (onClose) onClose();
+        setStage("idle");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stage, onClose]);
 
 const handleReset = async () => {
   console.log("🔄 Starting reset...");
@@ -91,7 +53,7 @@ const handleReset = async () => {
     if (target === "subjects") {
       const response = await API.delete("/subjects/reset-all");
       const deleted = response.data.deleted;
-      setProgress({ deleted, imported: 0, total: deleted });
+      setProgress({ deleted, total: deleted });
       setStage("done");
       setTimeout(() => {
         if (onComplete) onComplete();
@@ -102,7 +64,7 @@ const handleReset = async () => {
     if (target === "labs") {
       const response = await API.delete("/labs/reset-all");
       const deleted = response.data.deleted;
-      setProgress({ deleted, imported: 0, total: deleted });
+      setProgress({ deleted, total: deleted });
       setStage("done");
       setTimeout(() => {
         if (onComplete) onComplete();
@@ -112,7 +74,7 @@ const handleReset = async () => {
 
     const response = await API.get(ENDPOINTS[target]);
     const existing = response.data || [];
-    const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+    const me = readStoredUser();
     const role = me.role || localStorage.getItem("userRole");
     const owned = role === "admin" ? existing : existing.filter(rec =>
       rec.department_id != null &&
@@ -120,7 +82,7 @@ const handleReset = async () => {
       (me.cluster == null || (rec.cluster != null && Number(rec.cluster) === Number(me.cluster)))
     );
 
-    setProgress({ deleted: 0, imported: 0, total: owned.length });
+    setProgress({ deleted: 0, total: owned.length });
     const blocked = [];
 
     for (let i = 0; i < owned.length; i++) {
@@ -160,28 +122,35 @@ const handleReset = async () => {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Reset all ${LABELS[target] || target}`}
+      onClick={() => {
+        if (stage !== "deleting") {
+          if (onClose) onClose();
+          setStage("idle");
+        }
+      }}
       style={{
         position: "fixed",
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
+        inset: 0,
         background: "rgba(0,0,0,0.75)",
         backdropFilter: "blur(6px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        zIndex: 9999,
+        zIndex: 10000,
         padding: "20px",
         fontFamily: "Sora, sans-serif",
       }}
     >
       <div
+        onClick={(e) => e.stopPropagation()}
         style={{
-          background: "rgba(255,255,255,0.08)",
+          background: "rgba(15,23,42,0.96)",
           backdropFilter: "blur(30px)",
           WebkitBackdropFilter: "blur(30px)",
-          border: "1px solid rgba(255,255,255,0.1)",
+          border: "1px solid rgba(255,255,255,0.12)",
           borderRadius: "16px",
           maxWidth: "440px",
           width: "100%",
@@ -266,29 +235,6 @@ const handleReset = async () => {
           </>
         )}
 
-        {/* Importing */}
-        {stage === "importing" && (
-          <>
-            <div
-              style={{
-                width: "52px",
-                height: "52px",
-                border: "3px solid rgba(16,185,129,0.2)",
-                borderTopColor: "#34D399",
-                borderRadius: "50%",
-                animation: "spin 0.8s linear infinite",
-                margin: "0 auto 20px",
-              }}
-            />
-            <h3 style={{ margin: "0 0 8px", fontSize: "16px", fontWeight: "700", color: "#F0EDE8" }}>
-              Importing Sample Data...
-            </h3>
-            <p style={{ margin: 0, fontSize: "13px", color: "#94A3B8", fontFamily: "'JetBrains Mono', monospace" }}>
-              Imported {progress.imported} of {SAMPLE_DATA[target].length} records
-            </p>
-          </>
-        )}
-
         {/* Done */}
         {stage === "done" && (
           <>
@@ -321,6 +267,7 @@ const handleReset = async () => {
               {error}
             </p>
             <button
+              type="button"
               onClick={() => {
                 if (onClose) onClose();
                 setStage("idle");
@@ -341,10 +288,6 @@ const handleReset = async () => {
             </button>
           </>
         )}
-
-        <style>{`
-          @keyframes spin { to { transform: rotate(360deg); } }
-        `}</style>
       </div>
     </div>
   );

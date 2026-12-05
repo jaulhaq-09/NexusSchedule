@@ -1,10 +1,7 @@
-import React, { forwardRef } from "react";
+import { forwardRef } from "react";
+import { PALETTE } from "../utils/slotUtils";
+import { initialsOf } from "../utils/formatters";
 
-const PALETTE = [
-  "#F59E0B", "#10B981", "#3B82F6", "#EF4444", "#8B5CF6",
-  "#EC4899", "#14B8A6", "#F97316", "#84CC16", "#06B6D4",
-  "#A78BFA", "#FB7185", "#34D399", "#FBBF24", "#60A5FA",
-];
 const labSelectionKey = lab => String(lab?.id ?? `legacy:${lab?.department_id ?? "shared"}:${lab?.name}`);
 const ordinalSem = (n) => {
   const v = Number(n);
@@ -37,15 +34,12 @@ const TimetableGrid = forwardRef(function TimetableGrid({
 
   const facInitials = (facultyName) => {
     if (!facultyName || facultyName === "—") return "";
-    return facultyName.split("/").map(n => {
-      const cleaned = n.replace(/^(Dr\.|Mr\.|Mrs\.|Ms\.|Prof\.)\s*/i, "").trim();
-      return cleaned.split(/\s+/).map(w => w[0]).join("").toUpperCase();
-    }).filter(Boolean).join("/");
+    return facultyName.split("/").map(n => initialsOf(n)).filter(Boolean).join("/");
   };
 
   return (
     <div style={{ animation: "fadeIn 0.3s ease", overflowX: "auto", width: "100%" }}>
-      <div ref={tableRef} data-ref="timetable" style={{ background: "#ffffff", borderRadius: "12px", padding: "28px 32px", color: "#000", boxShadow: "0 4px 32px rgba(0,0,0,0.18)", fontFamily: "'Times New Roman',Georgia,serif", width: "100%", boxSizing: "border-box" }}>
+      <div ref={tableRef} data-ref="timetable" style={{ background: "#ffffff", borderRadius: "12px", padding: "28px 32px", color: "#000", boxShadow: "0 4px 32px rgba(0,0,0,0.18)", fontFamily: "'Times New Roman',Georgia,serif", width: "100%", minWidth: "780px", boxSizing: "border-box" }}>
 
         {/* ── Header ── */}
         <div style={{ display: "flex", alignItems: "flex-start", gap: "20px", borderBottom: "2px solid #000", paddingBottom: "12px", marginBottom: "10px" }}>
@@ -92,7 +86,7 @@ const TimetableGrid = forwardRef(function TimetableGrid({
         </div>
 
         {/* ── Main grid ── */}
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", tableLayout: "fixed", border: "2px solid #1e293b" }}>
+        <table style={{ width: "100%", minWidth: "700px", borderCollapse: "collapse", fontSize: "11px", tableLayout: "fixed", border: "2px solid #1e293b" }}>
           <thead>
             <tr>
               <th style={{ background: "#1e293b", color: "#fff", fontSize: "11px", fontWeight: "700", padding: "10px 8px", border: "1px solid #1e293b", textAlign: "center", letterSpacing: "1px", width: "70px" }}>DAY</th>
@@ -192,7 +186,7 @@ const TimetableGrid = forwardRef(function TimetableGrid({
           </tbody>
         </table>
 
-        <div style={{ marginTop: "12px", fontSize: "10px", color: "#110404", fontStyle: "italic" }}>* Lab cells show only Lab Name. Faculty assignments appear in the mapping table below. Split cells show two subjects in one period.</div>
+        <div style={{ marginTop: "12px", fontSize: "10px", color: "#110404", fontStyle: "italic" }}>* Lab cells show Lab Name, Batch (B1/B2), Faculty Initials &amp; Room. Split cells show two concurrent batch labs in one 2-period block. Full faculty names appear in the mapping table below.</div>
 
         {/* ── Combined Subject & Faculty Mapping table ── */}
         {data.length > 0 && <div style={{ marginTop: "34px" }}>
@@ -240,10 +234,6 @@ const TimetableGrid = forwardRef(function TimetableGrid({
 
                 const labFacNames = (lab) => {
                   const ids = Array.isArray(lab.facultyIds) ? lab.facultyIds : [];
-                  const initialsOf = (fullName) => {
-                    const cleaned = fullName.replace(/^(Dr\.|Mr\.|Mrs\.|Ms\.|Prof\.)\s*/i, "").trim();
-                    return cleaned.split(/\s+/).map(w => w[0]).join("").toUpperCase();
-                  };
                   return ids
                     .map(id => facultyList.find(f => String(f.id || f._id) === String(id))?.name || "")
                     .filter(Boolean)
@@ -252,18 +242,17 @@ const TimetableGrid = forwardRef(function TimetableGrid({
 
                 const matchedLabIds = new Set();
 
-                const theoryRows = subjectConfig.map((sc, idx) => {
+                const theoryRows = subjectConfig.map((sc) => {
                   const thFac = facultyList.find(f => String(f.id || f._id) === String(sc.theoryFacultyId));
                   const matchedLab = findMatchingLab(sc.subject);
                   if (matchedLab) matchedLabIds.add(matchedLab.id);
                   const practicalNames = matchedLab ? labFacNames(matchedLab) : [];
-                  const col = PALETTE[idx % PALETTE.length];
-                  return { key: `sub-${sc.subject}`, subject: sc.subject, code: sc.code, faculty: thFac?.name, practical: practicalNames, col, isFixed: sc.isFixed };
+                  return { key: `sub-${sc.subject}`, subject: sc.subject, code: sc.code, faculty: thFac?.name, practical: practicalNames, isFixed: sc.isFixed };
                 });
 
                 const standaloneLabRows = visibleLabs
                   .filter(l => !matchedLabIds.has(l.id))
-                  .map(lab => ({ key: `lab-${lab.id}`, subject: lab.name, code: lab.code, faculty: null, practical: labFacNames(lab), col: "#666" }));
+                  .map(lab => ({ key: `lab-${lab.id}`, subject: lab.name, code: lab.code, faculty: null, practical: labFacNames(lab) }));
 
                 const rows = [...theoryRows, ...standaloneLabRows];
 

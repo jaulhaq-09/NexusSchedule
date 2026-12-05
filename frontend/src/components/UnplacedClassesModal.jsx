@@ -1,6 +1,5 @@
-import React, { useState } from "react";
-
-const startOf = (time) => (time || "").split("-")[0].trim();
+import { useState, useEffect } from "react";
+import { startOf, coveredTimes, isAdjacentPeriod } from "../utils/slotUtils";
 
 export default function UnplacedClassesModal({
   items,
@@ -19,6 +18,14 @@ export default function UnplacedClassesModal({
   const [picks, setPicks] = useState({}); // item id -> { day, time }
   const [facs, setFacs] = useState({});   // item id (or id:A / id:B) -> faculty name chosen for it
 
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const facOf = (it) => {
     if (facs[it.id] !== undefined) return facs[it.id];
     if (it.isBatchSplit) {
@@ -30,17 +37,8 @@ export default function UnplacedClassesModal({
   };
   const namesOf = (name) => (name || "").split("/").map(n => n.trim()).filter(n => n && n !== "—" && n !== "-");
 
-  const covered = (time, span) => {
-    const i = PERIOD_SLOTS.findIndex(p => p.time === time);
-    if (i === -1) return [time];
-    return PERIOD_SLOTS.slice(i, i + (span || 1)).map(p => p.time);
-  };
-
-  const isAdjacent = (i0, i1) => {
-    const a = SLOTS.findIndex(s => s.time === PERIOD_SLOTS[i0]?.time);
-    const b = SLOTS.findIndex(s => s.time === PERIOD_SLOTS[i1]?.time);
-    return a !== -1 && b === a + 1;
-  };
+  const covered = (time, span) => coveredTimes(PERIOD_SLOTS, time, span);
+  const isAdjacent = (i0, i1) => isAdjacentPeriod(PERIOD_SLOTS, SLOTS, i0, i1);
 
   const facBusyAt = (name, day, time, span) =>
     namesOf(name).find(n => {
@@ -135,10 +133,16 @@ export default function UnplacedClassesModal({
   };
 
   return (
-    <div onClick={onClose} style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)",
-      display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, animation: "fadeIn 0.2s ease",
-    }}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Place Unassigned Classes"
+      onClick={onClose}
+      style={{
+        position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)",
+        display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, animation: "fadeIn 0.2s ease", padding: "12px",
+      }}
+    >
       <div onClick={e => e.stopPropagation()} style={{
         background: "rgba(255,255,255,0.08)", backdropFilter: "blur(30px)", WebkitBackdropFilter: "blur(30px)",
         border: "1px solid rgba(245,158,11,0.35)", borderRadius: "16px", padding: "26px 24px",
@@ -165,7 +169,7 @@ export default function UnplacedClassesModal({
           ].map(i => (
             <div key={i.label} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
               <div style={{ width: "8px", height: "8px", borderRadius: "2px", background: i.color }} />
-              <span style={{ fontSize: "10.5px", color: "#64748B", fontFamily: "Sora,sans-serif" }}>{i.label}</span>
+              <span style={{ fontSize: "10.5px", color: "#94A3B8", fontFamily: "Sora,sans-serif" }}>{i.label}</span>
             </div>
           ))}
         </div>
@@ -193,13 +197,14 @@ export default function UnplacedClassesModal({
                   </span>
                 </div>
 
-                <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: "3px", tableLayout: "fixed" }}>
+                <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", minWidth: "480px", borderCollapse: "separate", borderSpacing: "3px", tableLayout: "fixed" }}>
                   <thead>
                     <tr>
                       <th style={{ width: "40px" }} />
                       {PERIOD_SLOTS.map(ps => (
                         <th key={ps.time} style={{ padding: "2px 0" }}>
-                          <div style={{ fontSize: "8.5px", color: "#64748B", fontFamily: "'JetBrains Mono',monospace", fontWeight: "600" }}>{startOf(ps.time)}</div>
+                          <div style={{ fontSize: "8.5px", color: "#94A3B8", fontFamily: "'JetBrains Mono',monospace", fontWeight: "600" }}>{startOf(ps.time)}</div>
                         </th>
                       ))}
                     </tr>
@@ -207,7 +212,7 @@ export default function UnplacedClassesModal({
                   <tbody>
                     {DAYS.map(day => (
                       <tr key={day}>
-                        <td style={{ fontSize: "10px", color: "#64748B", fontWeight: "700", letterSpacing: "0.5px" }}>{day.slice(0, 3).toUpperCase()}</td>
+                        <td style={{ fontSize: "10px", color: "#94A3B8", fontWeight: "700", letterSpacing: "0.5px" }}>{day.slice(0, 3).toUpperCase()}</td>
                         {PERIOD_SLOTS.map(ps => {
                           const { state, reason } = cellStatus(it, day, ps.time);
                           const chosen = p && p.day === day && p.time === ps.time;
@@ -227,6 +232,7 @@ export default function UnplacedClassesModal({
                     ))}
                   </tbody>
                 </table>
+                </div>
 
                 {it.isBatchSplit ? (
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "8px", marginTop: "10px" }}>
@@ -237,7 +243,7 @@ export default function UnplacedClassesModal({
                       const known = facultyList.some(f => f.name === b.cur);
                       return (
                         <div key={b.key} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <span style={{ fontSize: "10.5px", color: "#64748B", minWidth: "90px" }}>{b.label}:</span>
+                          <span style={{ fontSize: "10.5px", color: "#94A3B8", minWidth: "90px" }}>{b.label}:</span>
                           <select
                             value={b.cur}
                             onChange={e => setFacs(prev => ({ ...prev, [b.key]: e.target.value }))}
@@ -259,7 +265,7 @@ export default function UnplacedClassesModal({
                   </div>
                 ) : (
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", marginTop: "10px" }}>
-                    <span style={{ fontSize: "11px", color: "#64748B", minWidth: "110px" }}>Faculty:</span>
+                    <span style={{ fontSize: "11px", color: "#94A3B8", minWidth: "110px" }}>Faculty:</span>
                     <select
                       value={facName}
                       onChange={e => setFacs(prev => ({ ...prev, [it.id]: e.target.value }))}
@@ -282,7 +288,7 @@ export default function UnplacedClassesModal({
           })}
         </div>
 
-        <div style={{ display: "flex", gap: "10px", marginTop: "18px" }}>
+        <div style={{ display: "flex", gap: "10px", marginTop: "18px", flexWrap: "wrap" }}>
           <button onClick={apply} disabled={readyCount === 0} style={{
             flex: 1, padding: "10px", background: "linear-gradient(135deg,#10B981,#059669)", color: "#fff", border: "none",
             borderRadius: "8px", cursor: readyCount === 0 ? "not-allowed" : "pointer", opacity: readyCount === 0 ? 0.5 : 1,

@@ -12,6 +12,7 @@
 
 import { useState, useRef, useCallback, useEffect } from "react";
 import { ocrExtractTable, bulkImportFaculty, bulkImportSubjects, bulkImportRooms, bulkImportSections, bulkImportLabs, getDepartments } from "../services/api";
+import { readStoredUser, formatApiError } from "../utils/formatters";
 
 const BULK_APIS = {
   faculty:  bulkImportFaculty,
@@ -79,7 +80,7 @@ function normalizeRecord(record, fields) {
   const normalize = (str) => {
     if (!str) return "";
     return String(str).toLowerCase()
-      .replace(/[\s_\-\/\(\)]/g, "")  // Remove separators and parentheses
+      .replace(/[\s_\-/()]/g, "")  // Remove separators and parentheses
       .replace(/[^a-z0-9]/g, "");      // Remove non-alphanumeric
   };
   
@@ -98,7 +99,7 @@ function normalizeRecord(record, fields) {
     // Extract all meaningful words
     const words = [
       ...f.key.split('_'),
-      ...f.label.toLowerCase().split(/[\s_\-\/]/g)
+      ...f.label.toLowerCase().split(/[\s_\-/]/g)
     ].filter(w => w.length > 2);  // Ignore short words
     
     words.forEach(w => fieldKeywords[f.key].keywords.add(normalize(w)));
@@ -162,13 +163,21 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
   const fileRef = useRef();
   const [departments, setDepartments]       = useState([]);
   // Coordinators import into their own department + cluster (locked)
-  const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const me = readStoredUser();
   const [defaultDept, setDefaultDept]       = useState(me.department_id != null ? String(me.department_id) : "");
   const [defaultCluster, setDefaultCluster] = useState(me.cluster != null ? String(me.cluster) : "");
 
   useEffect(() => {
     getDepartments().then(r => setDepartments(r.data || [])).catch(() => {});
-  }, [target]);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   const upload = useCallback(async (file) => {
     if (!file) return;
@@ -240,6 +249,7 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
   };
 
   const updateCell = (rowIdx, key, value) => {
+    setErrorMsg("");
     setRecords(prev => {
       const updated = [...prev];
       updated[rowIdx] = { ...updated[rowIdx], [key]: value };
@@ -248,13 +258,15 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
   };
 
   const deleteRow = (rowIdx) => {
+    setErrorMsg("");
     setRecords(prev => prev.filter((_, i) => i !== rowIdx));
   };
 
   const addRow = () => {
+    setErrorMsg("");
     const empty = {};
     fields.forEach(f => {
-      empty[f.key] = f.type === "number" ? "" : "";
+      empty[f.key] = "";
     });
     setRecords(prev => [...prev, empty]);
   };
@@ -324,14 +336,21 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
       setStage("done");
       if (onImported) onImported();
     } catch (err) {
-      const detail = err.response?.data?.detail || err.message || "Import failed";
-      setErrorMsg(typeof detail === "string" ? detail : JSON.stringify(detail));
+      setErrorMsg(formatApiError(err, "Import failed"));
       setStage("error");
     }
   };
 
+  const importDisabled =
+    records.length === 0 ||
+    (target === "faculty" && (!defaultDept || !defaultCluster)) ||
+    (target === "sections" && !defaultDept);
+
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Import ${TARGET_LABELS[target] || "Table"}`}
       style={{
         position: "fixed",
         top: 0, left: 0, right: 0, bottom: 0,
@@ -347,10 +366,6 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
       onClick={onClose}
     >
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
-        @keyframes fadeIn  { from { opacity: 0; } to { opacity: 1; } }
-        @keyframes slideUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-        @keyframes spin    { to { transform: rotate(360deg); } }
         .ocr-input { transition: all 0.2s; }
         .ocr-input:focus { border-color: #EAB308; box-shadow: 0 0 0 3px rgba(234,179,8,0.1); outline: none; }
         .ocr-btn:hover:not(:disabled) { transform: translateY(-2px); filter: brightness(1.1); }
@@ -403,6 +418,8 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close modal"
             onClick={onClose}
             style={{
               width: "34px", height: "34px",
@@ -461,7 +478,7 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
                     boxShadow: "0 4px 20px rgba(234,179,8,0.3)"
                   }}
                 >Choose File</button>
-                <div style={{ marginTop: "18px", fontSize: "11px", color: "#475569", fontFamily: "'JetBrains Mono', monospace" }}>
+                <div style={{ marginTop: "18px", fontSize: "11px", color: "#94A3B8", fontFamily: "'JetBrains Mono', monospace" }}>
                   Supported: JPEG · PNG · PDF · DOCX · XLSX (max 20 MB)
                 </div>
               </div>
@@ -723,11 +740,21 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
                 }}
               >+ Add Row</button>
 
+              {errorMsg && (
+                <div style={{
+                  marginBottom: "14px", padding: "10px 14px", borderRadius: "8px",
+                  background: "rgba(220,38,38,0.12)", border: "1px solid rgba(220,38,38,0.3)",
+                  color: "#FCA5A5", fontSize: "12px"
+                }}>
+                  ⚠ {errorMsg}
+                </div>
+              )}
+
               <div style={{
                 padding: "14px 18px", borderRadius: "10px",
                 background: "rgba(59,130,246,0.05)",
                 border: "1px solid rgba(59,130,246,0.2)",
-                fontSize: "12px", color: "#64748B",
+                fontSize: "12px", color: "#94A3B8",
                 fontFamily: "'JetBrains Mono', monospace", lineHeight: 1.8
               }}>
                 💡 Review and edit cells above. Delete unwanted rows. Add new rows if needed.<br />
@@ -741,12 +768,12 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
         <div style={{
           padding: "18px 28px",
           borderTop: "1px solid rgba(255,255,255,0.08)",
-          display: "flex", gap: "10px", justifyContent: "flex-end", flexShrink: 0
+          display: "flex", gap: "10px", justifyContent: "flex-end", flexShrink: 0, flexWrap: "wrap"
         }}>
           {stage === "preview" && (
             <>
               <button
-                onClick={() => { setStage("idle"); setRecords([]); setResult(null); }}
+                onClick={() => { setStage("idle"); setRecords([]); setResult(null); setErrorMsg(""); }}
                 style={{
                   padding: "10px 20px",
                   background: "rgba(129,140,248,0.1)",
@@ -759,14 +786,15 @@ export default function OCRTableUpload({ target, onClose, onImported, globalMeta
               <button
                 className="ocr-btn"
                 onClick={doImport}
-                disabled={records.length === 0 || (target === "faculty" && (!defaultDept || !defaultCluster)) || (target === "sections" && !defaultDept)}
+                disabled={importDisabled}
                 style={{
                   padding: "10px 24px",
-                  background: records.length === 0 ? "rgba(234,179,8,0.3)" : "#EAB308",
+                  background: "#EAB308",
+                  opacity: importDisabled ? 0.45 : 1,
                   border: "none", color: "#0A0C12", borderRadius: "8px",
-                  cursor: records.length === 0 ? "not-allowed" : "pointer",
+                  cursor: importDisabled ? "not-allowed" : "pointer",
                   fontSize: "12px", fontWeight: "700", transition: "all 0.2s",
-                  boxShadow: "0 4px 20px rgba(234,179,8,0.3)",
+                  boxShadow: importDisabled ? "none" : "0 4px 20px rgba(234,179,8,0.3)",
                   fontFamily: "Sora, sans-serif"
                 }}
               >✓ Import {records.length} Records</button>

@@ -73,7 +73,7 @@ export default function Login() {
   };
 
   return (
-    <div style={S.page}>
+    <div className="login-page" style={S.page}>
       <style>{CSS}</style>
 
       {/* ── RIGHT: visual panel ── */}
@@ -82,11 +82,16 @@ export default function Login() {
         <Link to="/" style={{ ...S.brandFixed, flexDirection: "column", alignItems: "flex-start", gap: "6px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "9px" }}>
             <div className="logo-mark" style={S.logoMark}>⊞</div>
-            <span style={S.logoText}>Schedulo</span>
+            <span style={S.logoText}>NexusSchedule</span>
           </div>
           <div style={S.collegeRow}>
-            <img src="/college-logo.png" alt="BMSIT Logo" style={S.collegeLogoMini} />
-            <span style={S.collegeNameMini}>BMS Institute of Technology &amp; Management</span>
+            <img
+              src="/college-logo.png"
+              alt="Institution Logo"
+              style={S.collegeLogoMini}
+              onError={(e) => { e.currentTarget.style.display = "none"; }}
+            />
+            <span style={S.collegeNameMini}>Academic Scheduling Platform</span>
           </div>
         </Link>
 
@@ -120,11 +125,11 @@ export default function Login() {
             ))}
           </div>
         </div>
-        <div style={S.footerFixed}>© 2026 Schedulo. All rights reserved.</div>
+        <div style={S.footerFixed}>© 2026 NexusSchedule. All rights reserved.</div>
       </div>
 
       {/* ── LEFT: form ── */}
-      <div style={{ ...S.formSide, flexDirection: "column" }}>
+      <div className="login-form-side" style={{ ...S.formSide, flexDirection: "column" }}>
         <div style={{ ...S.card, ...(mounted ? S.cardIn : {}) }}>
           <h1 style={{ ...S.title, ...(mounted ? S.item(1) : S.itemHidden) }}>Sign in</h1>
           <p style={{ ...S.subtitle, ...(mounted ? S.item(2) : S.itemHidden) }}>
@@ -175,7 +180,13 @@ export default function Login() {
                   placeholder="Enter your password" autoComplete="current-password"
                   style={{ ...S.input, paddingRight: "46px" }}
                 />
-                <button type="button" onClick={() => setShowPw(v => !v)} style={S.eyeBtn}>
+                <button
+                  type="button"
+                  onClick={() => setShowPw(v => !v)}
+                  aria-label={showPw ? "Hide password" : "Show password"}
+                  aria-pressed={showPw}
+                  style={S.eyeBtn}
+                >
                   {showPw ? "Hide" : "Show"}
                 </button>
               </div>
@@ -193,7 +204,7 @@ export default function Login() {
           </div>
         </div>
 
-        <Link to="/" className="home-btn" style={S.homeBtn} title="Back to home">
+        <Link to="/" className="home-btn" style={S.homeBtn} title="Back to home" aria-label="Back to home">
           ←
         </Link>
       </div>
@@ -369,7 +380,7 @@ const CSS = `
 
   .in { transition: border-color .15s, box-shadow .15s, background .15s; }
   .in:focus { outline: none; border-color: #EAB308 !important; box-shadow: 0 0 0 3px rgba(234,179,8,0.15); background: rgba(255,255,255,0.08) !important; }
-  .in::placeholder { color: #475569; }
+  .in::placeholder { color: #8696AB; }
 
   .btn:hover:not(:disabled) { filter: brightness(1.07); transform: translateY(-1px); }
   .btn:active:not(:disabled) { transform: translateY(0); }
@@ -399,5 +410,7 @@ const CSS = `
 
   @media (max-width: 900px) {
     .visual-hide { display: none !important; }
+    .login-page { height: auto !important; min-height: 100vh !important; overflow-y: auto !important; }
+    .login-form-side { flex: 1 1 100% !important; width: 100% !important; min-height: 100vh; padding: 28px 16px !important; }
   }
 `;

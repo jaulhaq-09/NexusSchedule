@@ -1,6 +1,5 @@
-import React, { useState } from "react";
-
-const startOf = (time) => (time || "").split("-")[0].trim();
+import { useState, useEffect } from "react";
+import { startOf, coveredTimes, isAdjacentPeriod } from "../utils/slotUtils";
 
 export default function ConflictResolutionModal({
   conflictDetails = [],
@@ -19,19 +18,17 @@ export default function ConflictResolutionModal({
   const [selections, setSelections] = useState({}); // key -> new facultyId
   const [moves, setMoves] = useState({});           // key -> { day, time }
 
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const conflictKey = (c) => `${c.day}|${c.time}|${c.facultyName}`;
-
-  const covered = (time, span = 1) => {
-    const i = PERIOD_SLOTS.findIndex(p => p.time === time);
-    if (i === -1) return [time];
-    return PERIOD_SLOTS.slice(i, i + (span || 1)).map(p => p.time);
-  };
-
-  const isAdjacent = (i0, i1) => {
-    const a = SLOTS.findIndex(s => s.time === PERIOD_SLOTS[i0]?.time);
-    const b = SLOTS.findIndex(s => s.time === PERIOD_SLOTS[i1]?.time);
-    return a !== -1 && b === a + 1;
-  };
+  const covered = (time, span = 1) => coveredTimes(PERIOD_SLOTS, time, span);
+  const isAdjacent = (i0, i1) => isAdjacentPeriod(PERIOD_SLOTS, SLOTS, i0, i1);
 
   const findEntry = (c) => data.find(e => e.day === c.day && e.time === c.time);
 
@@ -98,10 +95,16 @@ export default function ConflictResolutionModal({
   const changeCount = Object.values(selections).filter(Boolean).length + Object.keys(moves).length;
 
   return (
-    <div onClick={onClose} style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)",
-      display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, animation: "fadeIn 0.2s ease",
-    }}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Resolve Schedule Conflicts"
+      onClick={onClose}
+      style={{
+        position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)",
+        display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, animation: "fadeIn 0.2s ease", padding: "12px",
+      }}
+    >
       <div onClick={e => e.stopPropagation()} style={{
         background: "rgba(255,255,255,0.08)", backdropFilter: "blur(30px)", WebkitBackdropFilter: "blur(30px)",
         border: "1px solid rgba(220,38,38,0.4)", borderRadius: "16px", padding: "26px 24px",
@@ -151,16 +154,17 @@ export default function ConflictResolutionModal({
 
                 {entry && (
                   <div style={{ marginBottom: "10px" }}>
-                    <div style={{ fontSize: "10.5px", color: "#64748B", marginBottom: "6px", fontFamily: "Sora,sans-serif" }}>
+                    <div style={{ fontSize: "10.5px", color: "#94A3B8", marginBottom: "6px", fontFamily: "Sora,sans-serif" }}>
                       Move to another free slot ({span === 2 ? "2 adjacent periods" : "1 period"}):
                     </div>
-                    <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: "3px", tableLayout: "fixed" }}>
+                    <div style={{ overflowX: "auto" }}>
+                    <table style={{ width: "100%", minWidth: "480px", borderCollapse: "separate", borderSpacing: "3px", tableLayout: "fixed" }}>
                       <thead>
                         <tr>
                           <th style={{ width: "40px" }} />
                           {PERIOD_SLOTS.map(ps => (
                             <th key={ps.time} style={{ padding: "2px 0" }}>
-                              <div style={{ fontSize: "8.5px", color: "#64748B", fontFamily: "'JetBrains Mono',monospace", fontWeight: "600" }}>{startOf(ps.time)}</div>
+                              <div style={{ fontSize: "8.5px", color: "#94A3B8", fontFamily: "'JetBrains Mono',monospace", fontWeight: "600" }}>{startOf(ps.time)}</div>
                             </th>
                           ))}
                         </tr>
@@ -168,7 +172,7 @@ export default function ConflictResolutionModal({
                       <tbody>
                         {DAYS.map(day => (
                           <tr key={day}>
-                            <td style={{ fontSize: "10px", color: "#64748B", fontWeight: "700" }}>{day.slice(0, 3).toUpperCase()}</td>
+                            <td style={{ fontSize: "10px", color: "#94A3B8", fontWeight: "700" }}>{day.slice(0, 3).toUpperCase()}</td>
                             {PERIOD_SLOTS.map(ps => {
                               const free = canMoveTo(c, entry, day, ps.time);
                               const chosen = mv && mv.day === day && mv.time === ps.time;
@@ -202,12 +206,13 @@ export default function ConflictResolutionModal({
                         ))}
                       </tbody>
                     </table>
+                    </div>
                   </div>
                 )}
 
                 {isFacultyMatch && (
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <span style={{ fontSize: "11px", color: "#64748B", minWidth: "120px" }}>Reassign faculty:</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "11px", color: "#94A3B8", minWidth: "120px" }}>Reassign faculty:</span>
                     <select
                       value={selFacId}
                       onChange={e => setSelections(prev => ({ ...prev, [key]: e.target.value }))}
@@ -235,7 +240,7 @@ export default function ConflictResolutionModal({
           })}
         </div>
 
-        <div style={{ display: "flex", gap: "10px", marginTop: "18px" }}>
+        <div style={{ display: "flex", gap: "10px", marginTop: "18px", flexWrap: "wrap" }}>
           <button
             onClick={() => onApply && onApply(selections, moves)}
             disabled={changeCount === 0}

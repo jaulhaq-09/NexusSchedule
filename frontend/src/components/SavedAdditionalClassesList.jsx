@@ -49,11 +49,11 @@ export default function SavedAdditionalClassesList({
 
       {additionalClasses.length > 0 && (
         <div style={{ marginBottom:"18px", display:"flex", gap:"10px", alignItems:"center", padding:"10px 14px", background:"rgba(255,255,255,0.03)", borderRadius:"9px", border:"1px solid rgba(255,255,255,0.07)", flexWrap: "wrap" }}>
-          <label style={{ fontSize:"11px", color:"#64748B", fontWeight:"600", minWidth:"105px" }}>Filter by Section</label>
+          <label style={{ fontSize:"11px", color:"#94A3B8", fontWeight:"600", minWidth:"105px" }}>Filter by Section</label>
           <select
             value={filterSection}
             onChange={(e) => setFilterSection(e.target.value)}
-            style={{ padding:"7px 10px", borderRadius:"7px", background:"rgba(255,255,255,0.05)", color:"#F0EDE8", border:"1px solid rgba(255,255,255,0.1)", fontSize:"12px", outline:"none", flex:"1", maxWidth: "280px", fontFamily: "Sora,sans-serif" }}
+            style={{ padding:"7px 10px", borderRadius:"7px", background:"rgba(255,255,255,0.05)", color:"#F0EDE8", border:"1px solid rgba(255,255,255,0.1)", fontSize:"12px", outline:"none", flex:"1", maxWidth: "min(280px, 100%)", fontFamily: "Sora,sans-serif" }}
           >
             <option value="">All Sections</option>
             {sectionsWithTimetables.map(s => (
@@ -68,7 +68,7 @@ export default function SavedAdditionalClassesList({
               Clear
             </button>
           )}
-          <span style={{ fontSize:"11px", color:"#475569", marginLeft: "auto", fontFamily: "'JetBrains Mono',monospace" }}>
+          <span style={{ fontSize:"11px", color:"#8696AB", marginLeft: "auto", fontFamily: "'JetBrains Mono',monospace" }}>
             {filteredAdditionalClasses.length} of {additionalClasses.length}
           </span>
         </div>
@@ -117,13 +117,13 @@ export default function SavedAdditionalClassesList({
                       {ac.faculty_name}
                     </div>
 
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "9.5px", color: "#475569", marginBottom: "9px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "10px", color: "#8696AB", marginBottom: "9px" }}>
                       <span>{ac.section_ids?.map(secId => sectionsWithTimetables.find(s => String(s.id) === String(secId))?.section_name).filter(Boolean).join(", ") || "—"}</span>
                       <span>Rm {ac.room_name}</span>
                     </div>
 
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
-                      <span style={{ fontSize: "9.5px", color: "#475569", textTransform: "capitalize" }}>{ac.reason}</span>
+                      <span style={{ fontSize: "10px", color: "#8696AB", textTransform: "capitalize" }}>{ac.reason}</span>
                       <button
                         onClick={() => deleteClass(ac.id)}
                         style={{ padding: "3px 9px", background: "rgba(220,38,38,0.1)", color: "#F87171", border: "1px solid rgba(220,38,38,0.2)", borderRadius: "5px", cursor: "pointer", fontSize: "9.5px", fontWeight: "600", fontFamily: "Sora,sans-serif" }}

@@ -42,7 +42,7 @@ export default function AvailabilityGrid({ DAYS, PERIOD_SLOTS, availability, sel
           ].map(item => (
             <div key={item.label} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
               <div style={{ width: "8px", height: "8px", borderRadius: "2px", background: item.color }} />
-              <span style={{ fontSize: "11px", color: "#64748B" }}>{item.label}</span>
+              <span style={{ fontSize: "11px", color: "#94A3B8" }}>{item.label}</span>
             </div>
           ))}
         </div>
@@ -54,7 +54,7 @@ export default function AvailabilityGrid({ DAYS, PERIOD_SLOTS, availability, sel
             <th style={{ width: "70px" }} />
             {PERIOD_SLOTS.map(time => (
               <th key={time} style={{ padding:"4px 2px" }}>
-                <div style={{ fontSize:"9.5px", color:"#64748B", fontFamily: "'JetBrains Mono',monospace", whiteSpace:"nowrap", fontWeight: "600" }}>{time}</div>
+                <div style={{ fontSize:"9.5px", color:"#94A3B8", fontFamily: "'JetBrains Mono',monospace", whiteSpace:"nowrap", fontWeight: "600" }}>{time}</div>
               </th>
             ))}
           </tr>
@@ -62,7 +62,7 @@ export default function AvailabilityGrid({ DAYS, PERIOD_SLOTS, availability, sel
         <tbody>
           {DAYS.map(day => (
             <tr key={day}>
-              <td style={{ fontSize:"11px", color:"#64748B", fontWeight:"700", letterSpacing: "0.5px" }}>
+              <td style={{ fontSize:"11px", color:"#94A3B8", fontWeight:"700", letterSpacing: "0.5px" }}>
                 {day.slice(0, 3).toUpperCase()}
               </td>
               {PERIOD_SLOTS.map(time => {
@@ -107,7 +107,7 @@ export default function AvailabilityGrid({ DAYS, PERIOD_SLOTS, availability, sel
           ))}
         </tbody>
       </table>
-      <div style={{ fontSize: "10.5px", color: "#475569", marginTop: "14px" }}>
+      <div style={{ fontSize: "10.5px", color: "#8696AB", marginTop: "14px" }}>
         Hover an unavailable slot to see why. Click an available slot to select it.
       </div>
     </div>

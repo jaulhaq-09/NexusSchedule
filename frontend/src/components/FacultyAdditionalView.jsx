@@ -24,7 +24,7 @@ export default function FacultyAdditionalView({
       </div>
 
       <div style={{ marginBottom: workload ? "20px" : "0" }}>
-        <label style={{ display:"block", fontSize:"11px", color:"#64748B", marginBottom:"8px", fontWeight:"600", textTransform: "uppercase", letterSpacing: "0.6px" }}>Select Faculty</label>
+        <label style={{ display:"block", fontSize:"11px", color:"#94A3B8", marginBottom:"8px", fontWeight:"600", textTransform: "uppercase", letterSpacing: "0.6px" }}>Select Faculty</label>
         <select
           value={selectedFacultyView}
           onChange={(e) => setSelectedFacultyView(e.target.value)}
@@ -51,7 +51,7 @@ export default function FacultyAdditionalView({
       {selectedFacultyView && !workload && (
         <div style={{ textAlign:"center", padding:"44px 20px" }}>
           <IconInbox style={{ width: 32, height: 32, color: "#475569", marginBottom: "12px" }} />
-          <div style={{ fontSize:"13px", color: "#64748B" }}>No additional classes assigned to this faculty</div>
+          <div style={{ fontSize:"13px", color: "#94A3B8" }}>No additional classes assigned to this faculty</div>
         </div>
       )}
 
@@ -65,7 +65,7 @@ export default function FacultyAdditionalView({
               { label:"Sections", value: workload.sections.length },
             ].map(stat => (
               <div key={stat.label} style={{ background:"rgba(255,255,255,0.03)", border:"1px solid rgba(255,255,255,0.08)", borderRadius:"10px", padding:"12px 14px" }}>
-                <div style={{ fontSize:"10px", color:"#64748B", textTransform:"uppercase", letterSpacing: "0.6px", marginBottom:"6px" }}>{stat.label}</div>
+                <div style={{ fontSize:"10px", color:"#94A3B8", textTransform:"uppercase", letterSpacing: "0.6px", marginBottom:"6px" }}>{stat.label}</div>
                 <div style={{ fontSize:"20px", fontWeight:"700", color:"#EAB308", fontFamily: "'JetBrains Mono',monospace" }}>{stat.value}</div>
               </div>
             ))}
@@ -103,7 +103,7 @@ export default function FacultyAdditionalView({
                   <div style={{ display:"flex", justifyContent:"space-between", alignItems:"start", gap: "12px" }}>
                     <div style={{ flex:1 }}>
                       <div style={{ fontSize:"13px", fontWeight:"700", color:"#EAB308", marginBottom:"5px" }}>{ac.subject_name}</div>
-                      <div style={{ fontSize:"11px", color:"#64748B", marginBottom:"8px", fontFamily: "'JetBrains Mono',monospace" }}>
+                      <div style={{ fontSize:"11px", color:"#94A3B8", marginBottom:"8px", fontFamily: "'JetBrains Mono',monospace" }}>
                         {ac.day} · {ac.time} · {ac.room_name}
                       </div>
                       <div style={{ display:"flex", gap:"6px", flexWrap:"wrap" }}>

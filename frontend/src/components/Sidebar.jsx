@@ -32,7 +32,6 @@ export default function Sidebar() {
   })();
   const role = localStorage.getItem("userRole");
   const isAdmin = role === "admin";
-  const isLoggedIn = localStorage.getItem("isAuthenticated") === "true";
   // "My Timetable" is visible to plain faculty accounts, and to admins
   // who are also linked to a faculty record (e.g. a department head).
   const canSeeMyTimetable = role === "faculty" || ((isAdmin || role === "coordinator") && !!user.faculty_id);
@@ -99,22 +98,23 @@ export default function Sidebar() {
           }}>▣</div>
           {!effectiveCollapsed && (
             <div style={{ whiteSpace: "nowrap" }}>
-              <div style={{ fontWeight: "700", fontSize: "14px", color: "#F0EDE8", lineHeight: 1.1, fontFamily: "Sora,sans-serif" }}>Schedulo</div>
-              <div style={{ fontFamily: "JetBrains Mono,monospace", fontSize: "9px", color: "#5C6070", letterSpacing: "1.5px", marginTop: "2px" }}>AI TIMETABLE</div>
+              <div style={{ fontWeight: "700", fontSize: "14px", color: "#F0EDE8", lineHeight: 1.1, fontFamily: "Sora,sans-serif" }}>NexusSchedule</div>
+              <div style={{ fontFamily: "JetBrains Mono,monospace", fontSize: "9px", color: "#94A3B8", letterSpacing: "1.4px", marginTop: "2px" }}>AI TIMETABLE</div>
             </div>
           )}
         </div>
         {isMobile && (
           <button
             type="button"
+            aria-label="Close navigation menu"
             onClick={() => setMobileOpen(false)}
-            style={{ background: "transparent", border: "none", color: "#94A3B8", fontSize: "16px", cursor: "pointer" }}
+            style={{ background: "transparent", border: "none", color: "#94A3B8", fontSize: "16px", cursor: "pointer", padding: "4px" }}
           >✕</button>
         )}
       </div>
 
       {/* Nav links */}
-      <nav style={{ flex: 1, padding: "6px 10px", overflowY: "auto", overflowX: "hidden" }}>
+      <nav aria-label="Main navigation" style={{ flex: 1, padding: "6px 10px", overflowY: "auto", overflowX: "hidden" }}>
         {NAV_ITEMS.map(item => {
           if (item.access === "admin" && !isAdmin) return null;
           if (item.access === "editor" && !["admin", "coordinator"].includes(role)) return null;
@@ -122,75 +122,44 @@ export default function Sidebar() {
 
           const active = location.pathname === item.path;
           return (
-            <div key={item.path}
+            <button
+              key={item.path}
+              type="button"
+              aria-current={active ? "page" : undefined}
               onClick={() => { navigate(item.path); if (isMobile) setMobileOpen(false); }}
               title={effectiveCollapsed ? item.label : undefined}
               style={{
+                width: "100%",
                 display: "flex", alignItems: "center", gap: "10px",
                 padding: effectiveCollapsed ? "10px" : "9px 12px",
                 justifyContent: effectiveCollapsed ? "center" : "flex-start",
                 borderRadius: "8px", cursor: "pointer",
                 marginBottom: "2px",
+                border: "none",
                 background: active ? "rgba(234,179,8,0.12)" : "transparent",
-                color: active ? "#EAB308" : "#5C6070",
+                color: active ? "#EAB308" : "#94A3B8",
                 borderLeft: active && !effectiveCollapsed ? "2px solid #EAB308" : "2px solid transparent",
                 transition: "all 0.15s",
                 fontFamily: "Sora,sans-serif",
+                textAlign: "left",
               }}
               onMouseEnter={e => { if (!active) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }}
               onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
             >
-              <span style={{ fontSize: "14px", flexShrink: 0 }}>{item.icon}</span>
+              <span aria-hidden="true" style={{ fontSize: "14px", flexShrink: 0 }}>{item.icon}</span>
               {!effectiveCollapsed && <span style={{ fontSize: "13px", fontWeight: active ? "600" : "400", whiteSpace: "nowrap" }}>{item.label}</span>}
-            </div>
+            </button>
           );
         })}
       </nav>
-
-      {/* Not logged in → Home + Admin Login buttons. Once logged in, Home
-          disappears (Logout in the top bar covers navigating away) and
-          identity/logout live only in the shared top bar user menu. */}
-      {!isLoggedIn && (
-        <div style={{ padding: collapsed ? "14px 10px" : "16px 14px", borderTop: "1px solid rgba(255,255,255,0.07)", display: "flex", flexDirection: "column", gap: "8px" }}>
-          <button
-            onClick={() => navigate("/")}
-            title={collapsed ? "Home" : undefined}
-            style={{
-              width: "100%", padding: "9px",
-              borderRadius: "7px",
-              background: "rgba(255,255,255,0.04)",
-              border: "1px solid rgba(255,255,255,0.08)",
-              color: "#94A3B8", cursor: "pointer", fontSize: "12.5px", fontWeight: "600",
-              fontFamily: "Sora,sans-serif", transition: "all 0.15s",
-              display: "flex", alignItems: "center", justifyContent: "center", gap: "6px",
-            }}
-            onMouseEnter={e => { e.currentTarget.style.color = "#EAB308"; e.currentTarget.style.borderColor = "rgba(234,179,8,0.3)"; }}
-            onMouseLeave={e => { e.currentTarget.style.color = "#94A3B8"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.08)"; }}
-          >
-            <span>←</span>
-            {!collapsed && <span>Home</span>}
-          </button>
-          <button
-            onClick={() => navigate("/login")}
-            title={collapsed ? "Admin Login" : undefined}
-            style={{
-              width: "100%", padding: "10px", borderRadius: "7px",
-              background: "#EAB308", border: "none",
-              color: "#0A0C12", cursor: "pointer", fontSize: "13px", fontWeight: "700",
-              fontFamily: "Sora,sans-serif", transition: "all 0.15s",
-              display: "flex", alignItems: "center", justifyContent: "center", gap: "6px",
-            }}>
-            <span>🔐</span>
-            {!collapsed && <span>Admin Login</span>}
-          </button>
-        </div>
-      )}
 
       {/* Collapse toggle — hidden on mobile */}
       {!isMobile && (
       <div style={{ padding: collapsed ? "10px" : "10px 14px", borderTop: "1px solid rgba(255,255,255,0.07)" }}>
         <button
+          type="button"
           onClick={() => setCollapsed(c => !c)}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           style={{
             width: "100%",
@@ -198,7 +167,7 @@ export default function Sidebar() {
             borderRadius: "7px",
             background: "rgba(255,255,255,0.04)",
             border: "1px solid rgba(255,255,255,0.08)",
-            color: "#5C6070",
+            color: "#94A3B8",
             cursor: "pointer",
             fontSize: "12px",
             display: "flex", alignItems: "center",
@@ -208,9 +177,9 @@ export default function Sidebar() {
             transition: "all 0.15s",
           }}
           onMouseEnter={e => { e.currentTarget.style.color = "#EAB308"; e.currentTarget.style.borderColor = "rgba(234,179,8,0.3)"; }}
-          onMouseLeave={e => { e.currentTarget.style.color = "#5C6070"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.08)"; }}
+          onMouseLeave={e => { e.currentTarget.style.color = "#94A3B8"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.08)"; }}
         >
-          <span style={{ display: "inline-block", transform: collapsed ? "rotate(180deg)" : "none", transition: "transform 0.2s" }}>◀</span>
+          <span aria-hidden="true" style={{ display: "inline-block", transform: collapsed ? "rotate(180deg)" : "none", transition: "transform 0.2s" }}>◀</span>
           {!collapsed && <span>Collapse</span>}
         </button>
       </div>

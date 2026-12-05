@@ -1,85 +1,86 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   API_BASE_URL,
   getInstitutionConfig,
   updateInstitutionConfig,
   applyStructure,
   uploadLogo,
-  resetInstitutionConfig  // 🔥 ADD THIS
+  resetInstitutionConfig
 } from '../services/api';
+import ConfirmationModal from './ConfirmationModal';
+import { useToast } from './ui/ToastProvider';
+import { formatApiError } from '../utils/formatters';
 
-const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
-  const [config, setConfig] = useState(null);
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const SLOT_TYPES = ['PERIOD', 'BREAK', 'LUNCH'];
+
+const toRoman = (num) => {
+  const map = [
+    [1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'],
+    [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'],
+    [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I'],
+  ];
+  let n = num, result = '';
+  for (const [value, symbol] of map) {
+    while (n >= value) { result += symbol; n -= value; }
+  }
+  return result;
+};
+
+const renumberPeriods = (slots) => {
+  let periodIdx = 0;
+  return slots.map(slot => {
+    if (slot.slot_type === 'PERIOD') {
+      periodIdx++;
+      return { ...slot, label: toRoman(periodIdx) };
+    }
+    return slot;
+  });
+};
+
+const TimetableStructureDesigner = () => {
+  const { showToast } = useToast();
   const [workingDays, setWorkingDays] = useState([]);
   const [slotTemplate, setSlotTemplate] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState('');
-  // 🔥 NEW: Institution branding fields
+  const [confirmMode, setConfirmMode] = useState(null); // null | 'slots' | 'defaults'
   const [institutionName, setInstitutionName] = useState('');
   const [institutionAddress, setInstitutionAddress] = useState('');
   const [departmentName, setDepartmentName] = useState('');
-  const [logoFile, setLogoFile] = useState(null);
   const [logoPreview, setLogoPreview] = useState(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const blobUrlRef = useRef(null);
 
-  const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-  const SLOT_TYPES = ['PERIOD', 'BREAK', 'LUNCH'];
-
-  // ✅ Roman numeral converter + renumbering — every PERIOD slot's label is
-  // always recalculated from its actual position among periods, so I/II/III
-  // etc. stay correct no matter where a change happens (type switch,
-  // reorder, delete). BREAK/LUNCH labels are left untouched here.
-  const toRoman = (num) => {
-    const map = [
-      [1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'],
-      [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'],
-      [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I'],
-    ];
-    let n = num, result = '';
-    for (const [value, symbol] of map) {
-      while (n >= value) { result += symbol; n -= value; }
-    }
-    return result;
-  };
-
-  const renumberPeriods = (slots) => {
-    let periodIdx = 0;
-    return slots.map(slot => {
-      if (slot.slot_type === 'PERIOD') {
-        periodIdx++;
-        return { ...slot, label: toRoman(periodIdx) };
-      }
-      return slot;
-    });
-  };
-
-  useEffect(() => {
-    loadConfig();
-  }, []);
-
-  const loadConfig = async () => {
+  const loadConfig = useCallback(async () => {
     try {
       setLoading(true);
       const response = await getInstitutionConfig();
-      setConfig(response.data);
       setWorkingDays(response.data.working_days || []);
       setSlotTemplate(response.data.slot_template || []);
-      // 🔥 Load institution branding
       setInstitutionName(response.data.institution_name || '');
       setInstitutionAddress(response.data.institution_address || '');
       setDepartmentName(response.data.department_name || '');
       if (response.data.logo_url) {
         const url = response.data.logo_url;
         setLogoPreview(url.startsWith('http') ? url : `${API_BASE_URL}${url}`);
+      } else {
+        setLogoPreview(null);
       }
     } catch (error) {
       console.error('Error loading config:', error);
-      setMessage('Error loading configuration');
+      showToast(formatApiError(error, 'Error loading configuration'), 'error');
     } finally {
       setLoading(false);
     }
-  };
+  }, [showToast]);
+
+  useEffect(() => {
+    loadConfig();
+    return () => {
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    };
+  }, [loadConfig]);
 
   const toggleDay = (day) => {
     if (workingDays.includes(day)) {
@@ -91,7 +92,7 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
 
   const addSlot = (type = 'PERIOD') => {
     const newSlot = {
-      label: type === 'PERIOD' ? '' : type, // will be filled by renumberPeriods below if it's a PERIOD
+      label: type === 'PERIOD' ? '' : type,
       start_time: '08:00',
       end_time: '09:00',
       slot_type: type
@@ -101,7 +102,8 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
 
   const resetTimeSlots = () => {
     setSlotTemplate([]);
-    setMessage('✓ Time slots cleared');
+    setConfirmMode(null);
+    showToast('Time slots cleared');
   };
 
   const updateSlot = (index, field, value) => {
@@ -145,16 +147,16 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
     const file = e.target.files[0];
     if (!file) return;
 
-    // Validate file type
     if (!file.type.startsWith('image/')) {
-      setMessage('❌ Please upload an image file');
+      showToast('Please upload an image file', 'error');
       return;
     }
 
-    setLogoFile(file);
-    setLogoPreview(URL.createObjectURL(file));
+    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    const localUrl = URL.createObjectURL(file);
+    blobUrlRef.current = localUrl;
+    setLogoPreview(localUrl);
 
-    // Upload immediately
     try {
       setUploadingLogo(true);
       const formData = new FormData();
@@ -162,37 +164,22 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
 
       const response = await uploadLogo(formData);
       const data = response.data;
-      setMessage('✓ Logo uploaded successfully!');
+      showToast('Logo uploaded successfully');
       setLogoPreview(data.logo_url?.startsWith('http') ? data.logo_url : `${API_BASE_URL}${data.logo_url}`);
     } catch (error) {
       console.error('Logo upload error:', error);
-      const detail = error.response?.data?.detail;
-      const msg = typeof detail === 'string' ? detail : (detail?.message || error.message || 'Error uploading logo (Admin access required)');
-      setMessage(`❌ ${msg}`);
+      showToast(formatApiError(error, 'Error uploading logo (Admin access required)'), 'error');
     } finally {
       setUploadingLogo(false);
     }
   };
 
-  const formatApiError = (err, fallback) => {
-    const detail = err?.response?.data?.detail;
-    if (!detail) return err?.message || fallback;
-    if (typeof detail === 'string') return detail;
-    if (Array.isArray(detail)) return detail.map(d => d?.msg || JSON.stringify(d)).join('; ');
-    const base = detail.message || fallback;
-    const extras = Array.isArray(detail.conflicts) ? detail.conflicts : (Array.isArray(detail.errors) ? detail.errors : []);
-    return extras.length ? `${base}: ${extras.slice(0, 3).join('; ')}` : base;
-  };
-
   const handleSaveAndApply = async () => {
-    setMessage('');
     setSaving(true);
-
     try {
-      // Save config
       await updateInstitutionConfig({
         working_days: workingDays,
-        slot_template: slotTemplate,  // 🔥 FIX THIS LINE
+        slot_template: slotTemplate,
         semester_count: 8,
         cluster_enabled: true,
         cluster_count: 4,
@@ -200,30 +187,26 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
         institution_address: institutionAddress,
         department_name: departmentName
       });
-
-      // Apply structure
       await applyStructure();
-
-      setMessage('✓ Structure saved and applied successfully!');
+      showToast('Structure saved and applied successfully');
     } catch (err) {
-      setMessage('Error: ' + formatApiError(err, 'Failed to save structure'));
+      showToast(formatApiError(err, 'Failed to save structure'), 'error');
     } finally {
       setSaving(false);
     }
   };
 
   const handleReset = async () => {
-    setMessage('');
     setSaving(true);
-
     try {
       await resetInstitutionConfig();
       await loadConfig();
-      setMessage('✓ Reset to defaults');
+      showToast('Reset to defaults');
     } catch (err) {
-      setMessage('Error resetting: ' + formatApiError(err, 'Failed to reset structure'));
+      showToast(formatApiError(err, 'Failed to reset structure'), 'error');
     } finally {
       setSaving(false);
+      setConfirmMode(null);
     }
   };
 
@@ -249,7 +232,7 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
               type="text"
               value={institutionName}
               onChange={(e) => setInstitutionName(e.target.value)}
-              placeholder="e.g., BMS INSTITUTE OF TECHNOLOGY & MANAGEMENT"
+              placeholder="e.g., Horizon Institute of Technology"
               style={{ ...styles.input, width: '100%' }}
             />
           </div>
@@ -260,7 +243,7 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
               type="text"
               value={institutionAddress}
               onChange={(e) => setInstitutionAddress(e.target.value)}
-              placeholder="e.g., AVALAHALLI, YELAHANKA, BENGALURU-560119"
+              placeholder="e.g., Knowledge Park, Bengaluru - 560064"
               style={{ ...styles.input, width: '100%' }}
             />
           </div>
@@ -271,7 +254,7 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
               type="text"
               value={departmentName}
               onChange={(e) => setDepartmentName(e.target.value)}
-              placeholder="e.g., DEPARTMENT OF COMPUTER SCIENCE AND ENGINEERING"
+              placeholder="e.g., Department of Computer Science & Engineering"
               style={{ ...styles.input, width: '100%' }}
             />
           </div>
@@ -323,10 +306,10 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
       {/* Time Slots */}
       <div style={styles.section}>
         <div style={styles.sectionHeader}>
-          <h3 style={styles.sectionTitle}>⏰ Time Slot Template</h3>
+          <h3 style={{ ...styles.sectionTitle, marginBottom: 0 }}>⏰ Time Slot Template</h3>
           <div style={styles.addButtons}>
             <button
-              onClick={resetTimeSlots}
+              onClick={() => setConfirmMode('slots')}
               style={{
                 ...styles.addButton,
                 backgroundColor: 'rgba(239,68,68,0.15)',
@@ -433,58 +416,53 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
         </div>
       </div>
 
-      {/* Preview */}
+      {/* Preview — Light-paper export preview matching TimetableGrid */}
       <div style={styles.section}>
-        <h3 style={styles.sectionTitle}></h3>
-        {/* 🔥 ADD THIS LIVE HEADER PREVIEW */}
-        {(institutionName || institutionAddress || departmentName || logoPreview) && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '20px', borderBottom: '2px solid #EAB308', paddingBottom: '16px', marginBottom: '16px' }}>
-            {logoPreview && (
-              <img src={logoPreview} alt="Logo" style={{ width: '90px', height: '90px', borderRadius: '50%', border: '2px solid #EAB308', objectFit: 'cover', flexShrink: 0 }} />
-            )}
-            <div style={{ flex: 1, textAlign: 'center' }}>
-              {institutionName && <div style={{ fontSize: '15px', fontWeight: '900', color: '#F0EDE8', letterSpacing: '1px', marginBottom: '4px' }}>{institutionName}</div>}
-              {institutionAddress && <div style={{ fontSize: '13px', fontWeight: '900', color: '#F0EDE8', marginBottom: '4px' }}>{institutionAddress}</div>}
-              {departmentName && <div style={{ fontSize: '12px', fontWeight: '1000', color: '#F0EDE8' }}>{departmentName}</div>}
+        <h3 style={styles.sectionTitle}>👁️ Live Export Preview</h3>
+        <div style={styles.previewPaper}>
+          {(institutionName || institutionAddress || departmentName || logoPreview) && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '18px', borderBottom: '2px solid #0F172A', paddingBottom: '12px', marginBottom: '14px', flexWrap: 'wrap' }}>
+              {logoPreview && (
+                <img src={logoPreview} alt="Institution logo" style={{ width: '72px', height: '72px', borderRadius: '50%', border: '2px solid #EAB308', objectFit: 'cover', flexShrink: 0 }} />
+              )}
+              <div style={{ flex: 1, minWidth: '200px', textAlign: 'center' }}>
+                {institutionName && <div style={{ fontSize: '15px', fontWeight: '800', color: '#0F172A', letterSpacing: '0.5px', marginBottom: '3px' }}>{institutionName}</div>}
+                {institutionAddress && <div style={{ fontSize: '12px', fontWeight: '600', color: '#475569', marginBottom: '3px' }}>{institutionAddress}</div>}
+                {departmentName && <div style={{ fontSize: '11px', fontWeight: '700', color: '#1E293B', textTransform: 'uppercase' }}>{departmentName}</div>}
+              </div>
             </div>
-          </div>
-        )}
-        <div style={styles.preview}>
-          <div style={styles.previewTable}>
-            <div style={styles.previewRow}>
-              <div style={styles.previewCellHeader}>DAY</div>
-              {slotTemplate.map((slot, i) => (
-                <div key={i} style={styles.previewCellHeader}>
-                  <div style={styles.previewLabel}>{slot.label}</div>
-                  <div style={styles.previewTime}>{slot.start_time}-{slot.end_time}</div>
-                </div>
-              ))}
+          )}
+          <div style={styles.preview}>
+            <div style={styles.previewTable}>
+              <div style={{ ...styles.previewRow, position: 'sticky', top: 0, zIndex: 2 }}>
+                <div style={styles.previewCellHeader}>DAY</div>
+                {slotTemplate.map((slot, i) => (
+                  <div key={i} style={styles.previewCellHeader}>
+                    <div style={styles.previewLabel}>{slot.label}</div>
+                    <div style={styles.previewTime}>{slot.start_time}-{slot.end_time}</div>
+                  </div>
+                ))}
+              </div>
+              {[...workingDays]
+                .sort((a, b) => DAYS.indexOf(a) - DAYS.indexOf(b))
+                .map(day => (
+                  <div key={day} style={styles.previewRow}>
+                    <div style={styles.previewCellDay}>{day}</div>
+                    {slotTemplate.map((slot, i) => (
+                      <div key={i} style={{ ...styles.previewCell, backgroundColor: slot.slot_type !== 'PERIOD' ? '#F1F5F9' : '#FFFFFF' }} />
+                    ))}
+                  </div>
+                ))}
             </div>
-            {workingDays
-              .sort((a, b) => DAYS.indexOf(a) - DAYS.indexOf(b))
-              .map(day => (
-                <div key={day} style={styles.previewRow}>
-                  <div style={styles.previewCellDay}>{day}</div>
-                  {slotTemplate.map((_, i) => (
-                    <div key={i} style={styles.previewCell}></div>
-                  ))}
-                </div>
-              ))}
           </div>
         </div>
       </div>
 
       {/* Actions */}
       <div style={styles.actions}>
-        {message && (
-          <div style={message.includes('✓') ? styles.successMessage : styles.errorMessage}>
-            {message}
-          </div>
-        )}
-
         <div style={styles.buttonGroup}>
           <button
-            onClick={handleReset}
+            onClick={() => setConfirmMode('defaults')}
             disabled={saving}
             style={styles.resetButton}
           >
@@ -499,13 +477,34 @@ const TimetableStructureDesigner = ({ onNavigateToConfig }) => {
           </button>
         </div>
       </div>
+
+      <ConfirmationModal
+        isOpen={confirmMode === 'slots'}
+        title="Clear Time Slots?"
+        message="Remove all configured period, break, and lunch slots from this template? Changes are applied when you save."
+        confirmText="Clear Slots"
+        isDangerous
+        onCancel={() => setConfirmMode(null)}
+        onConfirm={resetTimeSlots}
+      />
+
+      <ConfirmationModal
+        isOpen={confirmMode === 'defaults'}
+        title="Reset Structure to Defaults?"
+        message="Restore default working days, time slots, and institution branding from the server?"
+        confirmText={saving ? 'Resetting...' : 'Yes, Reset'}
+        isDangerous
+        loading={saving}
+        onCancel={() => setConfirmMode(null)}
+        onConfirm={handleReset}
+      />
     </div>
   );
 };
 
 const styles = {
   container: {
-    padding: '24px 32px 0',
+    padding: '24px clamp(16px, 3vw, 32px) 0',
     fontFamily: 'Sora, system-ui, -apple-system, sans-serif',
     color: '#F0EDE8',
     minHeight: '100vh',
@@ -515,7 +514,7 @@ const styles = {
     textAlign: 'center',
     padding: '60px',
     fontSize: '16px',
-    color: '#5C6070'
+    color: '#94A3B8'
   },
   header: {
     marginBottom: '20px',
@@ -549,6 +548,8 @@ const styles = {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '12px',
     marginBottom: '20px'
   },
   sectionTitle: {
@@ -589,7 +590,8 @@ const styles = {
   },
   addButtons: {
     display: 'flex',
-    gap: '10px'
+    gap: '10px',
+    flexWrap: 'wrap'
   },
   addButton: {
     padding: '8px 14px',
@@ -606,19 +608,19 @@ const styles = {
   slotsList: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '12px',
-    paddingRight: '10px'
+    gap: '12px'
   },
   emptyState: {
     textAlign: 'center',
     padding: '40px',
-    color: '#5C6070',
+    color: '#94A3B8',
     fontStyle: 'italic',
     fontSize: '14px'
   },
   slotCard: {
     display: 'flex',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: '12px',
     padding: '12px',
     backgroundColor: 'rgba(255,255,255,0.03)',
@@ -654,7 +656,7 @@ const styles = {
   fieldLabel: {
     fontSize: '11px',
     fontWeight: '600',
-    color: '#5C6070',
+    color: '#94A3B8',
     marginBottom: '6px',
     textTransform: 'uppercase',
     letterSpacing: '0.5px',
@@ -705,6 +707,13 @@ const styles = {
     color: '#F43F5E',
     borderColor: 'rgba(244,63,94,0.2)'
   },
+  previewPaper: {
+    backgroundColor: '#FFFFFF',
+    color: '#0F172A',
+    borderRadius: '10px',
+    padding: '16px',
+    border: '1px solid #CBD5E1'
+  },
   preview: {
     overflowX: 'auto',
     maxHeight: '300px',
@@ -714,51 +723,56 @@ const styles = {
   previewTable: {
     display: 'flex',
     flexDirection: 'column',
-    width: '100%'
+    minWidth: '520px',
+    width: '100%',
+    border: '1px solid #CBD5E1',
+    borderRadius: '6px',
+    overflow: 'hidden'
   },
   previewRow: {
     display: 'flex',
-    borderBottom: '1px solid rgba(255,255,255,0.05)',
+    borderBottom: '1px solid #CBD5E1',
     width: '100%'
   },
   previewCellHeader: {
-    padding: '10px',
-    backgroundColor: 'rgba(234,179,8,0.1)',
-    color: '#EAB308',
-    fontWeight: 'bold',
+    padding: '10px 8px',
+    backgroundColor: '#F8FAFC',
+    color: '#0F172A',
+    fontWeight: '700',
     fontSize: '10px',
-    minWidth: '70px',
+    minWidth: '72px',
     textAlign: 'center',
-    borderRight: '1px solid rgba(255,255,255,0.05)',
+    borderRight: '1px solid #CBD5E1',
     fontFamily: 'JetBrains Mono, monospace',
     flex: 1
   },
   previewLabel: {
     marginBottom: '4px',
-    fontSize: '12px'
+    fontSize: '12px',
+    fontWeight: '800'
   },
   previewTime: {
     fontSize: '9px',
-    opacity: 0.7
+    color: '#475569'
   },
   previewCellDay: {
-    padding: '10px',
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    color: '#F0EDE8',
-    fontWeight: 'bold',
+    padding: '10px 8px',
+    backgroundColor: '#F8FAFC',
+    color: '#0F172A',
+    fontWeight: '700',
     fontSize: '11px',
-    minWidth: '70px',
+    minWidth: '72px',
     textAlign: 'center',
-    borderRight: '1px solid rgba(255,255,255,0.05)',
+    borderRight: '1px solid #CBD5E1',
     fontFamily: 'Sora, sans-serif',
     flex: 1
   },
   previewCell: {
-    padding: '10px',
-    backgroundColor: 'rgba(255,255,255,0.02)',
-    minWidth: '70px',
+    padding: '10px 8px',
+    backgroundColor: '#FFFFFF',
+    minWidth: '72px',
     minHeight: '32px',
-    borderRight: '1px solid rgba(255,255,255,0.05)',
+    borderRight: '1px solid #CBD5E1',
     flex: 1
   },
   actions: {
@@ -770,26 +784,6 @@ const styles = {
     borderRadius: '16px',
     border: '1px solid rgba(255,255,255,0.1)',
     boxShadow: '0 1px 3px rgba(0,0,0,0.3)'
-  },
-  successMessage: {
-    padding: '14px 18px',
-    backgroundColor: 'rgba(16,185,129,0.15)',
-    color: '#10B981',
-    borderRadius: '8px',
-    fontSize: '14px',
-    marginBottom: '20px',
-    border: '1px solid rgba(16,185,129,0.3)',
-    fontFamily: 'Sora, sans-serif'
-  },
-  errorMessage: {
-    padding: '14px 18px',
-    backgroundColor: 'rgba(244,63,94,0.15)',
-    color: '#F43F5E',
-    borderRadius: '8px',
-    fontSize: '14px',
-    marginBottom: '20px',
-    border: '1px solid rgba(244,63,94,0.3)',
-    fontFamily: 'Sora, sans-serif'
   },
   buttonGroup: {
     display: 'flex',
@@ -815,7 +809,7 @@ const styles = {
     color: '#F43F5E',
     border: '1px solid rgba(244,63,94,0.3)',
     borderRadius: '8px',
-    fontSize: '15px',
+    fontSize: '13px',
     fontWeight: '700',
     cursor: 'pointer',
     transition: 'all 0.2s',
@@ -862,7 +856,7 @@ const styles = {
   },
   logoHint: {
     fontSize: '12px',
-    color: '#5C6070',
+    color: '#94A3B8',
     fontStyle: 'italic',
     fontFamily: 'Sora, sans-serif'
   }

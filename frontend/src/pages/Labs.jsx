@@ -1,29 +1,12 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import API from "../services/api";
 import OCRTableUpload from "../components/OCRTableUpload";
-import { useLocation, useNavigate } from "react-router-dom";
-
-const formatApiErr = (detail, fallback = "Request failed") => {
-  if (!detail) return fallback;
-  if (typeof detail === "string") return detail;
-  if (Array.isArray(detail)) {
-    return detail.map(d => d?.msg || d?.message || JSON.stringify(d)).join(", ") || fallback;
-  }
-  return detail.message || JSON.stringify(detail);
-};
-
-const useScrollToTop = () => {
-  const { pathname } = useLocation();
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
-};
-
-const BATCH_OPTIONS = [
-  { value: "", label: "No Batch (Whole Class)" },
-  { value: "A", label: "Batch 1" },
-  { value: "B", label: "Batch 2" },
-];
+import ConfirmationModal from "../components/ConfirmationModal";
+import { useToast } from "../components/ui/ToastProvider";
+import PageFooterNav from "../components/ui/PageFooterNav";
+import EmptyState from "../components/ui/EmptyState";
+import SkeletonTable from "../components/ui/SkeletonTable";
+import { readStoredUser, formatApiError, initialsOf } from "../utils/formatters";
 
 const inputSt = {
   width: "100%",
@@ -55,7 +38,7 @@ const selectSt = {
 
 const labelSt = {
   fontSize: "10px",
-  color: "#64748B",
+  color: "#94A3B8",
   display: "block",
   marginBottom: "6px",
   textTransform: "uppercase",
@@ -63,34 +46,14 @@ const labelSt = {
   fontWeight: "700",
 };
 
-const injectFonts = () => {
-  if (document.getElementById("labs-fonts")) return;
-  const l = document.createElement("link");
-  l.id = "labs-fonts";
-  l.rel = "stylesheet";
-  l.href = "https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap";
-  document.head.appendChild(l);
-  const s = document.createElement("style");
-  s.textContent = `
-    @keyframes slideDown{from{opacity:0;transform:translateY(-10px)}to{opacity:1;transform:translateY(0)}}
-    @keyframes fadeIn{from{opacity:0}to{opacity:1}}
-    .labs-select option { background:#0F172A !important; color:#F0EDE8 !important; padding:8px !important; font-family:'Sora',sans-serif !important; font-size:13px !important; }
-    .labs-select option:checked { background:rgba(234,179,8,0.25) !important; color:#EAB308 !important; font-weight:600 !important; }
-    .labs-select:focus { border-color:#EAB308 !important; box-shadow:0 0 0 3px rgba(234,179,8,0.15) !important; outline:none !important; }
-  `;
-  document.head.appendChild(s);
-};
-
 export default function Labs() {
-  useScrollToTop();
-  injectFonts();
-  const navigate = useNavigate();
+  const { showToast } = useToast();
 
   const [labs, setLabs] = useState([]);
-  const [facultyList, setFacultyList] = useState([]);
   const [rooms, setRooms] = useState([]);
-  const [toast, setToast] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
+  const savingRef = useRef(false);
 
   const [newLab, setNewLab] = useState({
     lab_name: "",
@@ -103,7 +66,7 @@ export default function Labs() {
 
   // ✅ NEW: click-any-cell inline editing, same pattern as Subjects.jsx —
   // no separate Edit button.
-  const me = (() => { try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; } })();
+  const me = readStoredUser();
   const role = me.role || localStorage.getItem("userRole");
   const isAdmin = role === "admin";
   const isCoordinator = role === "coordinator";
@@ -129,54 +92,34 @@ export default function Labs() {
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [resetting, setResetting] = useState(false);
 
-  useEffect(() => {
-    fetchFaculty();
-    fetchLabs();
-    fetchRooms();
-    API.get("/departments").then(r => setDepartments(r.data || [])).catch(() => { });
-  }, []);
-
-  const fetchFaculty = async () => {
-    try {
-      const res = await API.get("/faculty");
-      setFacultyList(res.data || []);
-    } catch (err) {
-      console.error("Failed to fetch faculty:", err);
-    }
-  };
-
-  const fetchRooms = async () => {
+  const fetchRooms = useCallback(async () => {
     try {
       const res = await API.get("/rooms");
       setRooms(res.data || []);
     } catch (err) {
       console.error("Failed to fetch rooms:", err);
     }
-  };
+  }, []);
 
-  const fetchLabs = async () => {
+  const fetchLabs = useCallback(async () => {
     try {
       const res = await API.get("/labs/");
       setLabs(res.data || []);
     } catch (err) {
       console.error("Failed to load labs:", err);
+      showToast(formatApiError(err, "Failed to load labs"), "error");
+    } finally {
+      setLoading(false);
     }
-  };
+  }, [showToast]);
 
-  const showToast = (msg, type = "success") => {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 3500);
-  };
+  useEffect(() => {
+    fetchLabs();
+    fetchRooms();
+    API.get("/departments").then(r => setDepartments(r.data || [])).catch(() => {});
+  }, [fetchLabs, fetchRooms]);
 
-  // ✅ Faculty is purely derived from the backend response's faculty_names —
-  // a faculty typed this lab's exact name into their own "Labs" field on
-  // the Faculty page. Displayed as initials (title stripped), same logic
-  // as TimetableConfig.jsx's initialsOf(), for a compact consistent look.
-  const initialsOf = (fullName) => {
-    const cleaned = fullName.replace(/^(Dr\.|Mr\.|Mrs\.|Ms\.|Prof\.)\s*/i, "").trim();
-    return cleaned.split(/\s+/).map(w => w[0]).join("").toUpperCase();
-  };
-
+  // Faculty is derived from the backend response's faculty_names (set on Faculty page).
   const getFacNames = (names) => (names && names.length > 0) ? names.map(initialsOf).join("/") : "—";
 
   const handleAdd = async () => {
@@ -185,13 +128,18 @@ export default function Labs() {
       setNewLabErr("Lab name is required");
       return;
     }
+    const hrs = Number(newLab.hours_per_week);
+    if (!newLab.hours_per_week || Number.isNaN(hrs) || hrs < 1 || hrs > 10) {
+      setNewLabErr("Hours/week must be between 1 and 10");
+      return;
+    }
 
     try {
       await API.post("/labs/", {
         lab_name: name,
         lab_code: newLab.lab_code.trim().toUpperCase() || null,
-        hours_per_week: parseInt(newLab.hours_per_week) || 2,
-        room_id: newLab.room_id ? parseInt(newLab.room_id) : null,
+        hours_per_week: hrs,
+        room_id: newLab.room_id ? parseInt(newLab.room_id, 10) : null,
         department_id: isAdmin ? (ownerDepartment ? Number(ownerDepartment) : null) : (me.department_id ?? null),
         cluster: isAdmin
           ? (ownerDepartment && ownerCluster ? Number(ownerCluster) : null)
@@ -201,55 +149,66 @@ export default function Labs() {
       setNewLab({ lab_name: "", lab_code: "", hours_per_week: 2, room_id: "" });
       setNewLabErr("");
       fetchLabs();
-      showToast(`✓ Lab "${name}" added successfully`);
+      showToast(`Lab "${name}" added successfully`);
     } catch (err) {
       console.error("Failed to add lab:", err);
-      setNewLabErr(formatApiErr(err.response?.data?.detail, "Failed to add lab"));
+      setNewLabErr(formatApiError(err, "Failed to add lab"));
     }
   };
 
-  // ✅ NEW: single-field inline save, mirrors Subjects.jsx's saveInlineEdit.
-  // Accepts an optional explicit value (used by <select> fields, whose
-  // onChange fires before React state updates) so we don't read stale state.
+  // Single-field inline save with Enter/blur concurrency guard.
   const saveInlineEdit = async (labId, field, valueOverride) => {
+    if (savingRef.current) return;
     const value = valueOverride !== undefined ? valueOverride : editValue;
     setEditingCell(null);
 
     const lab = labs.find(l => l.id === labId);
     if (!lab) return;
 
-    if (field === "lab_name" && !String(value).trim()) { showToast("Lab name cannot be empty", "error"); return; }
+    if (field === "lab_name" && !String(value).trim()) {
+      showToast("Lab name cannot be empty", "error");
+      return;
+    }
+    if (field === "hours_per_week") {
+      const parsed = Number(value);
+      if (!value || Number.isNaN(parsed) || parsed < 1 || parsed > 10) {
+        showToast("Hours/week must be between 1 and 10", "error");
+        return;
+      }
+    }
 
     const payload = {
-      lab_name: field === "lab_name" ? value.trim() : lab.lab_name,
-      lab_code: field === "lab_code" ? (value.trim().toUpperCase() || null) : (lab.lab_code || null),
+      lab_name: field === "lab_name" ? String(value).trim() : lab.lab_name,
+      lab_code: field === "lab_code" ? (String(value).trim().toUpperCase() || null) : (lab.lab_code || null),
       batch: field === "batch" ? (value || null) : (lab.batch || null),
-      hours_per_week: field === "hours_per_week" ? (parseInt(value) || 2) : lab.hours_per_week,
-      room_id: field === "room_id" ? (value ? parseInt(value) : null) : (lab.room_id || null),
+      hours_per_week: field === "hours_per_week" ? Number(value) : lab.hours_per_week,
+      room_id: field === "room_id" ? (value ? parseInt(value, 10) : null) : (lab.room_id || null),
       department_id: lab.department_id ?? null,
+      cluster: lab.cluster ?? null,
     };
 
+    savingRef.current = true;
     try {
       await API.put(`/labs/${labId}`, payload);
-      // ✅ The backend derives room_name from room_id (resolved against
-      // the Rooms table) — payload only carries room_id, so without this
-      // the local optimistic update would leave the displayed room_name
-      // stale until a full refetch.
       const resolvedRoomName = field === "room_id"
         ? (rooms.find(r => String(r.id) === String(payload.room_id))?.room_name || null)
         : lab.room_name;
       setLabs(prev => prev.map(l => l.id === labId ? { ...l, ...payload, room_name: resolvedRoomName } : l));
-      showToast("✓ Lab updated");
+      showToast("Lab updated");
     } catch (err) {
       console.error("Failed to update lab:", err);
-      showToast(formatApiErr(err.response?.data?.detail, "Update failed"), "error");
+      showToast(formatApiError(err, "Update failed"), "error");
       fetchLabs();
+    } finally {
+      savingRef.current = false;
     }
   };
 
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const handleDelete = async (id, name) => {
+    setDeleting(true);
     try {
       await API.delete(`/labs/${id}`);
       setDeleteTarget(null);
@@ -258,7 +217,9 @@ export default function Labs() {
     } catch (err) {
       console.error("Failed to delete lab:", err);
       setDeleteTarget(null);
-      showToast(formatApiErr(err.response?.data?.detail, "Delete failed"), "error");
+      showToast(formatApiError(err, "Delete failed"), "error");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -270,7 +231,7 @@ export default function Labs() {
       showToast(`All labs deleted (${response.data.deleted})`);
     } catch (err) {
       console.error("Failed to reset:", err);
-      showToast(formatApiErr(err.response?.data?.detail, "Reset failed"), "error");
+      showToast(formatApiError(err, "Reset failed"), "error");
     } finally {
       setResetting(false);
       setShowResetConfirm(false);
@@ -288,68 +249,10 @@ export default function Labs() {
     );
   });
 
-  return (
-    <div style={{ fontFamily: "Sora, sans-serif", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", minHeight: "100vh", color: "#F0EDE8", padding: "24px 32px 0" }}>
-      {toast && (
-        <div style={{ position: "fixed", top: "20px", right: "20px", zIndex: 9999, padding: "12px 22px", borderRadius: "10px", fontWeight: "600", fontSize: "13px", background: toast.type === "error" ? "#DC2626" : "#059669", color: "#fff", boxShadow: "0 8px 32px rgba(0,0,0,0.5)", animation: "slideDown 0.3s ease" }}>
-          {toast.msg}
-        </div>
-      )}
+  const hasActiveFilters = Boolean(searchTerm || filterDept || filterCluster);
 
-      {/* ── Quick Reset Confirmation Modal ── */}
-      {showResetConfirm && (
-        <div style={{
-          position: "fixed", inset: 0, zIndex: 9998,
-          background: "rgba(0,0,0,0.7)",
-          display: "flex", alignItems: "center", justifyContent: "center",
-          animation: "fadeIn 0.2s ease",
-        }}>
-          <div style={{
-            background: "rgba(255,255,255,0.08)",
-            backdropFilter: "blur(30px)",
-            WebkitBackdropFilter: "blur(30px)",
-            border: "1px solid rgba(220,38,38,0.3)",
-            borderRadius: "16px",
-            padding: "28px 32px",
-            textAlign: "center",
-            minWidth: "300px",
-            boxShadow: "0 20px 60px rgba(0,0,0,0.5)",
-            animation: "slideDown 0.25s ease",
-          }}>
-            <div style={{ fontSize: "32px", marginBottom: "10px" }}>🗑️</div>
-            <div style={{ fontSize: "16px", fontWeight: "700", color: "#F0EDE8", marginBottom: "8px" }}>Reset All Labs?</div>
-            <div style={{ fontSize: "13px", color: "#94A3B8", marginBottom: "20px" }}>
-              All <span style={{ color: "#EAB308", fontWeight: "600" }}>{labs.length}</span> lab{labs.length !== 1 ? "s" : ""} will be permanently deleted. This cannot be undone.
-            </div>
-            <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
-              <button
-                onClick={confirmQuickReset}
-                disabled={resetting}
-                style={{
-                  padding: "8px 20px",
-                  background: "linear-gradient(135deg,#DC2626,#B91C1C)",
-                  color: "#fff", border: "none", borderRadius: "8px",
-                  cursor: resetting ? "not-allowed" : "pointer", fontWeight: "700", fontSize: "13px",
-                  boxShadow: "0 4px 14px rgba(220,38,38,0.4)",
-                }}>
-                {resetting ? "Deleting…" : "Yes, Reset All"}
-              </button>
-              <button
-                onClick={() => setShowResetConfirm(false)}
-                disabled={resetting}
-                style={{
-                  padding: "8px 20px",
-                  background: "rgba(255,255,255,0.06)",
-                  color: "#94A3B8", border: "1px solid rgba(255,255,255,0.1)",
-                  borderRadius: "8px", cursor: "pointer",
-                  fontWeight: "600", fontSize: "13px",
-                }}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+  return (
+    <div style={{ fontFamily: "Sora, sans-serif", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", minHeight: "100vh", color: "#F0EDE8", padding: "24px clamp(16px, 3vw, 32px) 0" }}>
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "20px", flexWrap: "wrap", gap: "12px" }}>
         <div>
@@ -439,7 +342,7 @@ export default function Labs() {
 
       <div style={{ marginBottom: "16px" }}>
         <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
-          <input type="text" placeholder="🔍 Search labs by name or code…" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} style={{ ...inputSt, maxWidth: "360px" }} />
+          <input type="text" placeholder="🔍 Search labs by name or code…" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} style={{ ...inputSt, maxWidth: "min(360px, 100%)" }} />
           {isAdmin && (
             <>
               <select className="labs-select" style={{ ...selectSt, width: "auto" }} value={filterDept} onChange={e => setFilterDept(e.target.value)}>
@@ -487,26 +390,27 @@ export default function Labs() {
         </div>
 
         <div style={{ overflowX: "auto" }}>
+          {loading ? (
+            <SkeletonTable rows={5} columns={9} />
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              icon="🔬"
+              title={hasActiveFilters ? "No labs match your filters" : "No labs configured yet"}
+              description={hasActiveFilters ? "Try adjusting your search or filter selections." : "Add a new laboratory above or import them in bulk."}
+              actionLabel={hasActiveFilters ? "Clear Filters" : undefined}
+              onAction={hasActiveFilters ? () => { setSearchTerm(""); setFilterDept(""); setFilterCluster(""); } : undefined}
+            />
+          ) : (
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
             <thead>
               <tr style={{ background: "rgba(255,255,255,0.03)" }}>
                 {["#", "Lab Name", "Scope", "Code", "Hrs/Wk", "Room", "Units", "Faculty", "Actions"].map((h) => (
-                  <th key={h} style={{ padding: "10px 14px", textAlign: "left", color: "#64748B", fontWeight: "700", fontSize: "10px", textTransform: "uppercase", letterSpacing: "1.2px", borderBottom: "1px solid rgba(255,255,255,0.08)", whiteSpace: "nowrap" }}>{h}</th>
+                  <th key={h} style={{ padding: "10px 14px", textAlign: "left", color: "#94A3B8", fontWeight: "700", fontSize: "10px", textTransform: "uppercase", letterSpacing: "1.2px", borderBottom: "1px solid rgba(255,255,255,0.08)", whiteSpace: "nowrap" }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={9} style={{ padding: "48px", textAlign: "center", color: "#64748B" }}>
-                    <div style={{ fontSize: "2.5rem", marginBottom: "12px", opacity: 0.3 }}>🔬</div>
-                    <div style={{ fontSize: "14px", color: "#94A3B8" }}>
-                      {searchTerm ? "No labs match your search" : "No labs configured yet — add one above!"}
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((lab, idx) => {
+                {filtered.map((lab, idx) => {
                   return (
                     <tr key={lab.id} style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
                       <td style={{ padding: "10px 14px", color: "#64748B", fontFamily: "'JetBrains Mono', monospace", fontSize: "11px" }}>{idx + 1}</td>
@@ -646,29 +550,34 @@ export default function Labs() {
                       </td>
                     </tr>
                   );
-                })
-              )}
+                })}
             </tbody>
           </table>
+          )}
         </div>
       </div>
 
-      {/* Delete Confirmation Modal */}
-      {deleteTarget && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999 }} onClick={() => setDeleteTarget(null)}>
-          <div onClick={e => e.stopPropagation()} style={{ background: "rgba(15,23,42,0.95)", border: "1px solid rgba(239,68,68,0.35)", borderRadius: "16px", padding: "28px", width: "380px", maxWidth: "92vw", textAlign: "center" }}>
-            <div style={{ fontSize: "36px", marginBottom: "10px" }}>🗑️</div>
-            <h3 style={{ margin: "0 0 8px", color: "#F0EDE8", fontSize: "17px" }}>Delete Lab?</h3>
-            <p style={{ margin: "0 0 20px", color: "#94A3B8", fontSize: "13px" }}>
-              Delete <strong style={{ color: "#EAB308" }}>"{deleteTarget.name}"</strong>? This cannot be undone.
-            </p>
-            <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
-              <button onClick={() => setDeleteTarget(null)} style={{ padding: "9px 18px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", color: "#94A3B8", borderRadius: "8px", cursor: "pointer", fontWeight: "600", fontSize: "12px" }}>Cancel</button>
-              <button onClick={() => handleDelete(deleteTarget.id, deleteTarget.name)} style={{ padding: "9px 18px", background: "#DC2626", border: "none", color: "#fff", borderRadius: "8px", cursor: "pointer", fontWeight: "700", fontSize: "12px" }}>Yes, Delete</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmationModal
+        isOpen={Boolean(showResetConfirm)}
+        title="Reset All Labs?"
+        message={`All ${labs.length} lab${labs.length !== 1 ? "s" : ""} will be permanently deleted. This cannot be undone.`}
+        confirmText={resetting ? "Deleting..." : "Yes, Reset All"}
+        isDangerous
+        loading={resetting}
+        onCancel={() => setShowResetConfirm(false)}
+        onConfirm={confirmQuickReset}
+      />
+
+      <ConfirmationModal
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Lab?"
+        message={deleteTarget ? `Delete "${deleteTarget.name}"? This cannot be undone.` : ""}
+        confirmText={deleting ? "Deleting..." : "Yes, Delete"}
+        isDangerous
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => deleteTarget && handleDelete(deleteTarget.id, deleteTarget.name)}
+      />
 
       {/* OCR Import Modal */}
       {showImportModal && (
@@ -682,58 +591,7 @@ export default function Labs() {
         />
       )}
 
-      {/* ── Navigation Buttons — corner arrows, matches Faculty/Subjects/Structure ── */}
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        padding: '20px 0 24px',
-        gap: '20px'
-      }}>
-        <button
-          onClick={() => navigate('/subjects')}
-          title="Previous: Subjects"
-          style={{
-            width: '38px',
-            height: '38px',
-            backgroundColor: 'rgba(92,96,112,0.1)',
-            color: '#94A3B8',
-            border: '1px solid rgba(92,96,112,0.25)',
-            borderRadius: '8px',
-            fontSize: '16px',
-            fontWeight: '600',
-            cursor: 'pointer',
-            fontFamily: 'Sora, sans-serif',
-            transition: 'all 0.2s',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}
-        >
-          ←
-        </button>
-        <button
-          onClick={() => navigate('/rooms')}
-          title="Next: Rooms"
-          style={{
-            width: '38px',
-            height: '38px',
-            backgroundColor: '#EAB308',
-            color: '#0A0C12',
-            border: 'none',
-            borderRadius: '8px',
-            fontSize: '16px',
-            fontWeight: '700',
-            cursor: 'pointer',
-            fontFamily: 'Sora, sans-serif',
-            transition: 'all 0.2s',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}
-        >
-          →
-        </button>
-      </div>
+      <PageFooterNav prevTo="/subjects" prevLabel="Subjects" nextTo="/rooms" nextLabel="Rooms" />
     </div>
   );
 }

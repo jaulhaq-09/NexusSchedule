@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../services/api";
+import { clearAuthStorage, formatApiError } from "../utils/formatters";
 
 export default function ChangePassword() {
   const navigate = useNavigate();
@@ -11,12 +12,7 @@ export default function ChangePassword() {
   const [saving, setSaving] = useState(false);
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("role");
-    localStorage.removeItem("userRole");
-    localStorage.removeItem("user");
-    localStorage.removeItem("isAuthenticated");
-    localStorage.removeItem("userEmail");
+    clearAuthStorage();
     navigate("/login", { replace: true });
   };
 
@@ -39,7 +35,7 @@ export default function ChangePassword() {
       }
       navigate("/dashboard", { replace: true });
     } catch (e) {
-      setErr(e.response?.data?.detail || "Could not change password");
+      setErr(formatApiError(e, "Could not change password"));
     } finally {
       setSaving(false);
     }
@@ -48,9 +44,9 @@ export default function ChangePassword() {
   const inp = {
     width: "100%", padding: "12px 14px", borderRadius: "8px", marginBottom: "14px",
     background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)",
-    color: "#F0EDE8", fontSize: "14px", outline: "none", boxSizing: "border-box", fontFamily: "Sora, sans-serif",
+    color: "#F0EDE8", fontSize: "14px", boxSizing: "border-box", fontFamily: "Sora, sans-serif",
   };
-  const lab = { display: "block", fontSize: "10px", color: "#64748B", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.8px", fontWeight: "700" };
+  const lab = { display: "block", fontSize: "10px", color: "#94A3B8", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.8px", fontWeight: "700" };
 
   return (
     <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg, #080C14 0%, #0F172A 100%)", fontFamily: "Sora, sans-serif", padding: "20px" }}>
@@ -67,12 +63,12 @@ export default function ChangePassword() {
         </div>
         <p style={{ margin: "0 0 22px", fontSize: "13px", color: "#94A3B8" }}>Your administrator gave you a first password. Choose your own to continue.</p>
 
-        <label style={lab}>Current (first) password</label>
-        <input type="password" value={current} onChange={e => setCurrent(e.target.value)} style={inp} />
-        <label style={lab}>New password</label>
-        <input type="password" value={next} onChange={e => setNext(e.target.value)} placeholder="At least 8 characters" style={inp} />
-        <label style={lab}>Confirm new password</label>
-        <input type="password" value={confirm} onChange={e => setConfirm(e.target.value)} onKeyDown={e => e.key === "Enter" && submit()} style={inp} />
+        <label htmlFor="cp-current" style={lab}>Current (first) password</label>
+        <input id="cp-current" type="password" value={current} onChange={e => setCurrent(e.target.value)} style={inp} />
+        <label htmlFor="cp-new" style={lab}>New password</label>
+        <input id="cp-new" type="password" value={next} onChange={e => setNext(e.target.value)} placeholder="At least 8 characters" style={inp} />
+        <label htmlFor="cp-confirm" style={lab}>Confirm new password</label>
+        <input id="cp-confirm" type="password" value={confirm} onChange={e => setConfirm(e.target.value)} onKeyDown={e => e.key === "Enter" && submit()} style={inp} />
 
         {err && <div style={{ color: "#F87171", fontSize: "12px", marginBottom: "14px" }}>{err}</div>}
 
